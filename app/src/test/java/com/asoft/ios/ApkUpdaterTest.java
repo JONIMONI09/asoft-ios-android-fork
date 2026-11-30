@@ -120,4 +120,32 @@ public class ApkUpdaterTest {
         assertTrue(unsignedSummary.contains("[FAIL] APK is cryptographically signed"));
         assertTrue(unsignedSummary.contains("Error: APK is not signed."));
     }
+
+    @Test
+    public void clearCacheDirRemovesOnlyApkAndPartFiles() throws Exception {
+        File dir = java.nio.file.Files.createTempDirectory("asoft-apk-cache-").toFile();
+        File apk = new File(dir, "update.apk");
+        File part = new File(dir, "update.apk.part");
+        File keep = new File(dir, "dossier.html");
+        try {
+            try (FileOutputStream f1 = new FileOutputStream(apk);
+                 FileOutputStream f2 = new FileOutputStream(part);
+                 FileOutputStream f3 = new FileOutputStream(keep)) {
+                f1.write(new byte[2048]);
+                f2.write(new byte[1024]);
+                f3.write("keep".getBytes(StandardCharsets.UTF_8));
+            }
+            long[] res = ApkUpdater.clearCacheDir(dir);
+            assertEquals(2L, res[0]);
+            assertEquals(3072L, res[1]);
+            assertFalse(apk.exists());
+            assertFalse(part.exists());
+            assertTrue(keep.exists());
+        } finally {
+            apk.delete();
+            part.delete();
+            keep.delete();
+            dir.delete();
+        }
+    }
 }

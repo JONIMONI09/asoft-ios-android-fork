@@ -137,37 +137,18 @@ final class LogHtmlExporter {
         Map<String, String> pre = CrashReport.prefixes(c);
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
         List<LogEntry> entries = new ArrayList<>();
-        File run = Guest.runDir(c);
 
-        // 1. All RunLogs (includes serial.txt, app.txt, qemu-stderr.txt, qemu.log, kgsl-trace.txt, reboot-* archives, etc.)
+        // 1. All RunLogs driven by LogCatalog (includes serial, app, qemu-stderr, qemu.log, kgsl-trace + .prev,
+        //    boot-diag, last-ui-freeze, last-app-crash, touch.txt, reboot-* archives, previous runs, and setup logs)
         for (RunLogs.Item it : RunLogs.all(c)) {
             String raw = RunLogs.tail(it.file, MAX_BYTES_PER_LOG, it.charset);
             String scrubbed = CrashText.scrub(raw, pre);
-            String cat = it.key.startsWith("reboot:") ? "Reboot Archive"
-                    : it.key.startsWith("last-") ? "Previous Run"
-                    : it.key.startsWith("setup:") ? "Setup"
-                    : "System";
+            String cat = LogCatalog.categoryForKey(it.key);
             String mod = it.file.lastModified() > 0 ? fmt.format(new Date(it.file.lastModified())) : "";
             entries.add(new LogEntry(it.key, it.title, cat, it.meta, it.length(), mod, scrubbed));
         }
 
-        // 2. UI Freeze / ANR watchdog log & optional touch latency log
-        File uiFreeze = new File(run, FreezeWatchdog.FILE_NAME);
-        if (uiFreeze.isFile() && uiFreeze.length() > 0) {
-            String raw = RunLogs.tail(uiFreeze, MAX_BYTES_PER_LOG, StandardCharsets.UTF_8);
-            entries.add(new LogEntry("ui-freeze", "UI Freeze / ANR Watchdog", "Crash Record",
-                    "Main-thread stall snapshot", uiFreeze.length(),
-                    fmt.format(new Date(uiFreeze.lastModified())), CrashText.scrub(raw, pre)));
-        }
-        File touchLog = new File(run, "touch.txt");
-        if (touchLog.isFile() && touchLog.length() > 0) {
-            String raw = RunLogs.tail(touchLog, MAX_BYTES_PER_LOG, StandardCharsets.UTF_8);
-            entries.add(new LogEntry("touch-log", "Touch Diagnostics (touch.txt)", "Input",
-                    "Optional touchlog capture", touchLog.length(),
-                    fmt.format(new Date(touchLog.lastModified())), CrashText.scrub(raw, pre)));
-        }
-
-        // 3. GPU Check report
+        // 2. GPU Check report
         GpuCheck.Result gpu = GpuCheck.last(c);
         String gpuSum = "Not run";
         if (gpu != null) {
@@ -178,7 +159,7 @@ final class LogHtmlExporter {
             }
         }
 
-        // 4. Recent CrashReport records (up to 10 newest)
+        // 3. Recent CrashReport records (up to 10 newest)
         List<File> recFiles = CrashReport.files(c);
         int cap = Math.min(recFiles.size(), 10);
         for (int i = 0; i < cap; i++) {
@@ -189,15 +170,6 @@ final class LogHtmlExporter {
             String txt = CrashReport.shareText(c, r);
             entries.add(new LogEntry("crash-" + r.id, "Crash: " + r.summary(), "Crash Record",
                     r.time + " · " + r.kind, txt.length(), r.time, txt));
-        }
-
-        // 5. Uncaught app crash file (if present)
-        File appCrash = new File(run, CrashHandler.CRASH_FILE);
-        if (appCrash.isFile() && appCrash.length() > 0) {
-            String raw = RunLogs.tail(appCrash, MAX_BYTES_PER_LOG, StandardCharsets.UTF_8);
-            entries.add(new LogEntry("last-app-crash", "Last App Crash (Java/ANR)", "Crash Record",
-                    "Captured by global CrashHandler", appCrash.length(),
-                    fmt.format(new Date(appCrash.lastModified())), CrashText.scrub(raw, pre)));
         }
 
         CompatConfig.Config compat = CompatConfig.load(c);

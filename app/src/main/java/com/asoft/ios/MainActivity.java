@@ -452,9 +452,34 @@ public class MainActivity extends Activity {
         if (saved == null) {
             showCrashOf(getIntent());
             maybeAutoOpenLastCrashIssue();
+            ApkUpdater.ReleaseAsset unfinished = ApkUpdater.loadPendingDownload(this);
+            if (unfinished != null) {
+                promptUnfinishedUpdate(unfinished);
+            }
         }
-        // Clean any leftover update APK / .part files whenever the app is freshly launched after closing
+        // Always clear any leftover update APK / .part files on fresh launch so the update folder starts clean
         new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-clean").start();
+    }
+
+    private void promptUnfinishedUpdate(ApkUpdater.ReleaseAsset asset) {
+        if (asset == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Update not completed")
+                .setMessage("The download for ASoftware " + asset.tag + " was not completed.\n\n"
+                        + "Would you like to continue downloading it now? Choosing \"No\" clears the update cache.")
+                .setPositiveButton("Continue", (d, w) -> {
+                    ApkUpdater.clearCache(this);
+                    beginVerifiedApkDownload(asset);
+                })
+                .setNegativeButton("No", (d, w) -> {
+                    ApkUpdater.clearPendingDownload(this);
+                    new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-clear").start();
+                    Toast.makeText(this, "Update cache cleared.", Toast.LENGTH_SHORT).show();
+                })
+                .setCancelable(false)
+                .show();
     }
 
     @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -482,6 +507,9 @@ public class MainActivity extends Activity {
             unregisterReceiver(stopApkDownloadReceiver);
         } catch (IllegalArgumentException ignored) {
             // already unregistered
+        }
+        if (!ApkUpdater.isDownloadActive()) {
+            new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-close").start();
         }
         super.onDestroy();
     }
@@ -818,7 +846,8 @@ public class MainActivity extends Activity {
                     AlertDialog.Builder b = new AlertDialog.Builder(this)
                             .setTitle(res.allGreen() ? "Verification passed" : "Verification check")
                             .setMessage(res.summaryLines(asset.tag))
-                            .setNegativeButton("Cancel", null);
+                            .setNegativeButton("Cancel", (d2, w2) ->
+                                    new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-cancel").start());
                     if (res.error == null) {
                         String btn = res.signatureMatch ? "Install update" : "Open installer anyway";
                         b.setPositiveButton(btn, (d2, w2) -> installOrRequestPermission(res.apkFile));
@@ -829,7 +858,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     safeDismiss(progress);
                     if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(this, "Download stopped.", Toast.LENGTH_SHORT).show();
+                        promptUnfinishedUpdate(asset);
                     }
                 });
             } catch (Exception e) {
@@ -839,8 +868,14 @@ public class MainActivity extends Activity {
                         new AlertDialog.Builder(this)
                                 .setTitle("Update failed")
                                 .setMessage(String.valueOf(e.getMessage()))
-                                .setPositiveButton("Retry", (d, w) -> beginVerifiedApkDownload(asset))
-                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Retry", (d, w) -> {
+                                    ApkUpdater.clearCache(this);
+                                    beginVerifiedApkDownload(asset);
+                                })
+                                .setNegativeButton("Cancel", (d, w) -> {
+                                    ApkUpdater.clearPendingDownload(this);
+                                    new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-fail").start();
+                                })
                                 .show();
                     }
                 });
