@@ -1666,6 +1666,7 @@ final class Guest {
         // the app saw it end: a death of the app's process from now on is not "while iOS was running"
         AppExit.end(appContext, AppExit.GUEST);
         AppLog.disarmRebootWatch(appContext);
+        AppLog.stopPeriodicFlush();
         CrashReport.Run r = run;
         if (endingByApp == p || r == null || r.pid != p || appContext == null) {
             return;
@@ -2609,6 +2610,9 @@ final class Guest {
                 new File(run, "qemu-stderr.txt").getPath(), c.getFilesDir().getPath());
         if (pid < 0) {
             throw new IOException("cannot start QEMU");
+        }
+        if (compatCfg.keepCrashLogs && !compatCfg.disableAllLogging) {
+            AppLog.startPeriodicFlush(c, pid);
         }
         AppLog.note(c, osName(os) + " QEMU pid " + pid);
         state = resumed ? "resuming" : "booting";

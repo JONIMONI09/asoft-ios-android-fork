@@ -222,4 +222,58 @@ final class AppLog {
             dirs[i].delete();
         }
     }
+
+    private static volatile int flushGen = 0;
+
+    /**
+     * Lightweight 2-second background F2FS fsync flusher for serial.txt, qemu-stderr.txt, and kgsl-trace.txt.
+     * Only calls fsync when a file's length/mtime actually changed, preventing 42 KB zero-filled NUL extents
+     * on a sudden hard reboot with virtually zero runtime overhead.
+     */
+    static void startPeriodicFlush(Context c, int qemuPid) {
+        if (c == null || qemuPid <= 0 || CompatConfig.liveDisableAllLogging) {
+            return;
+        }
+        final int myGen = ++flushGen;
+        final Context app = c.getApplicationContext();
+        final String[] names = {"serial.txt", "qemu-stderr.txt", CompatConfig.TRACE_FILE};
+        Thread t = new Thread(() -> {
+            long[] lastLen = new long[names.length];
+            long[] lastMod = new long[names.length];
+            File run = Guest.runDir(app);
+            while (flushGen == myGen && Render.alive(qemuPid) && !CompatConfig.liveDisableAllLogging) {
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (flushGen != myGen || CompatConfig.liveDisableAllLogging) {
+                    return;
+                }
+                for (int i = 0; i < names.length; i++) {
+                    File f = new File(run, names[i]);
+                    if (!f.isFile()) {
+                        continue;
+                    }
+                    long len = f.length();
+                    long mod = f.lastModified();
+                    if (len > 0 && (len != lastLen[i] || mod != lastMod[i])) {
+                        lastLen[i] = len;
+                        lastMod[i] = mod;
+                        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "rw")) {
+                            raf.getFD().sync();
+                        } catch (IOException ignored) {
+                            // best effort
+                        }
+                    }
+                }
+            }
+        }, "f2fs-log-flush");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static void stopPeriodicFlush() {
+        flushGen++;
+    }
 }

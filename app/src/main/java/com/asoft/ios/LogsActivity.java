@@ -197,6 +197,10 @@ public class LogsActivity extends Activity {
                 + " Nothing is sent by itself: Share and Report on GitHub show you the text first; paths inside the app are"
                 + " shortened and nothing personal is in it.", 13.5f, DIM);
         sub.setPadding(0, dp(6), 0, dp(4));
+        LinearLayout dossierGroup = group(16);
+        row(dossierGroup, "Diagnostic Dossier (HTML)",
+                "Export interactive offline HTML report to Downloads (search, timeline & charts)",
+                "Export", v -> confirmHtmlExport());
         if (recs.isEmpty()) {
             TextView none = text(box, "Nothing went wrong so far: no records.", 15, DIM);
             none.setPadding(dp(4), dp(22), 0, 0);
@@ -240,6 +244,72 @@ public class LogsActivity extends Activity {
                     .setNegativeButton("Cancel", null)
                     .show());
         }
+    }
+
+    private void confirmHtmlExport() {
+        new AlertDialog.Builder(this)
+                .setTitle("Diagnostic Dossier (HTML)")
+                .setMessage("Combines all available logs (App log, iOS console, QEMU stderr, KGSL trace, GPU check, crash records, and reboot archives) into one self-contained, offline English HTML report.\n\n"
+                        + "• Recovers or flags F2FS zero-filled logs\n"
+                        + "• Individual log selector & combined view\n"
+                        + "• Symbol, keyword, regex & time search\n"
+                        + "• Interactive severity & timeline charts\n"
+                        + "• Works offline on any phone, tablet, or PC\n\n"
+                        + "Saved directly to your Downloads folder.")
+                .setPositiveButton("Export to Downloads", (d, w) -> exportDiagnosticDossier())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void exportDiagnosticDossier() {
+        Toast.makeText(this, "Exporting Diagnostic Dossier…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                LogHtmlExporter.ExportResult res = LogHtmlExporter.exportToDownloads(this);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) {
+                        return;
+                    }
+                    AlertDialog.Builder b = new AlertDialog.Builder(this)
+                            .setTitle("Diagnostic Dossier saved")
+                            .setMessage("Saved " + res.logCount + " log" + (res.logCount == 1 ? "" : "s")
+                                    + " (" + size(res.htmlBytes) + ") to:\n" + res.displayPath)
+                            .setNegativeButton("Done", null);
+                    if (res.uri != null) {
+                        b.setPositiveButton("Open in Browser", (d, w) -> {
+                            try {
+                                Intent view = new Intent(Intent.ACTION_VIEW)
+                                        .setDataAndType(res.uri, "text/html")
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(view);
+                            } catch (Exception e) {
+                                Toast.makeText(this, "No HTML viewer found; open from Downloads: " + res.fileName,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                        b.setNeutralButton("Share", (d, w) -> {
+                            Intent share = new Intent(Intent.ACTION_SEND)
+                                    .setType("text/html")
+                                    .putExtra(Intent.EXTRA_STREAM, res.uri)
+                                    .putExtra(Intent.EXTRA_SUBJECT, res.fileName)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            startActivity(Intent.createChooser(share, "Share Diagnostic Dossier"));
+                        });
+                    }
+                    b.show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Export failed")
+                                .setMessage("Could not save Diagnostic Dossier to Downloads:\n" + e.getMessage())
+                                .setPositiveButton("OK", null)
+                                .show();
+                    }
+                });
+            }
+        }, "logs-html-export").start();
     }
 
     private static String size(long b) {
