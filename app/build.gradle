@@ -3,9 +3,9 @@ plugins {
 }
 
 android {
-    namespace 'com.asoft.ios'
+    namespace = 'com.asoft.ios'
     compileSdk 36
-    ndkVersion '29.0.13846066'
+    ndkVersion = '29.0.13846066'
     defaultConfig {
         applicationId 'com.asoft.ios'
         minSdk 29
@@ -60,7 +60,7 @@ android {
         fatal 'NewApi'
     }
     externalNativeBuild {
-        cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' }
+        cmake { path 'src/main/cpp/CMakeLists.txt'; version = '3.22.1' }
     }
     // the helper VM's kernels and initramfs (pull-setup.sh: *.gz.bin) are gzip already: stored, so the
     // app reads their length without unpacking them (AssetManager.openFd)

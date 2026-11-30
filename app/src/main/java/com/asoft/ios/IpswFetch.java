@@ -846,7 +846,7 @@ final class IpswFetch {
 
     private void mark(Item it) throws IOException {
         try (FileOutputStream o = new FileOutputStream(okFile(it))) {
-            o.write(String.format("%s %d %08x\n", it.member, it.entry.usize, it.entry.crc).getBytes(StandardCharsets.US_ASCII));
+            o.write(String.format(java.util.Locale.ROOT, "%s %d %08x\n", it.member, it.entry.usize, it.entry.crc).getBytes(StandardCharsets.US_ASCII));
             o.getFD().sync();
         }
         doneFile(it).delete();

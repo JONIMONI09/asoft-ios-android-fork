@@ -447,12 +447,7 @@ public class MainActivity extends Activity {
         footer.setGravity(Gravity.CENTER);
         footer.setLayoutParams(top(new LinearLayout.LayoutParams(-1, -2), dp(26)));
 
-        android.content.IntentFilter stopFilter = new android.content.IntentFilter(ApkUpdater.ACTION_STOP_DOWNLOAD);
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(stopApkDownloadReceiver, stopFilter, RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(stopApkDownloadReceiver, stopFilter);
-        }
+        registerStopDownloadReceiver();
 
         if (saved == null) {
             showCrashOf(getIntent());
@@ -460,6 +455,16 @@ public class MainActivity extends Activity {
         }
         // Clean any leftover update APK / .part files whenever the app is freshly launched after closing
         new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-clean").start();
+    }
+
+    @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private void registerStopDownloadReceiver() {
+        android.content.IntentFilter stopFilter = new android.content.IntentFilter(ApkUpdater.ACTION_STOP_DOWNLOAD);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(stopApkDownloadReceiver, stopFilter, RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(stopApkDownloadReceiver, stopFilter);
+        }
     }
 
     private final android.content.BroadcastReceiver stopApkDownloadReceiver = new android.content.BroadcastReceiver() {

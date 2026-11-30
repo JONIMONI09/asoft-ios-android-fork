@@ -39,6 +39,7 @@ public class SetupActivity extends Activity {
     private LinearLayout doneBanner;
     private TextView doneText;
     private String importDone;
+    private Object backCallback;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable follow = new Runnable() {
         @Override
@@ -52,6 +53,12 @@ public class SetupActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         DevNight.apply(this);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.window.OnBackInvokedCallback cb = this::goHome;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+            backCallback = cb;
+        }
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.BLACK);
         scroll.setFitsSystemWindows(true);
@@ -104,6 +111,16 @@ public class SetupActivity extends Activity {
     protected void onPause() {
         ui.removeCallbacks(follow);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (backCallback != null && android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (android.window.OnBackInvokedCallback) backCallback);
+            backCallback = null;
+        }
+        super.onDestroy();
     }
 
     /**
@@ -252,7 +269,7 @@ public class SetupActivity extends Activity {
     private void pcSection() {
         SetupSection pc = new SetupSection(this, "From your PC", -1, null);
         pc.setState(SetupSection.OFF, "Instead of the download");
-        SetupSection.say(pc.info, String.format("%.1f GB free on this phone; iOS 16 needs about 6.5 GB, and 4 GB more for a save.",
+        SetupSection.say(pc.info, String.format(java.util.Locale.ROOT, "%.1f GB free on this phone; iOS 16 needs about 6.5 GB, and 4 GB more for a save.",
                 getFilesDir().getUsableSpace() / 1e9), Ui.DIM);
         TextView choose = Ui.capsule(this, "Choose file…", true, v -> {
             if (!busy) {
@@ -356,13 +373,13 @@ public class SetupActivity extends Activity {
                     if (all > 0) {
                         bar.setProgress((int) (at * 1000 / all));
                     }
-                    status.setText(all > 0 ? String.format("%s: %.1f of %.1f GB", what, at / 1e9, all / 1e9) : what + "…");
+                    status.setText(all > 0 ? String.format(java.util.Locale.ROOT, "%s: %.1f of %.1f GB", what, at / 1e9, all / 1e9) : what + "…");
                 }));
                 if (done != null) {
                     done.delete();
                 }
                 String notes = "16".equals(os) ? Installer.kernelNotes(this) : "";
-                result = String.format("%s is set up (%d s).%s", "16".equals(os) ? "iOS 16" : "26".equals(os) ? "iOS 26" : "watchOS",
+                result = String.format(java.util.Locale.ROOT, "%s is set up (%d s).%s", "16".equals(os) ? "iOS 16" : "26".equals(os) ? "iOS 26" : "watchOS",
                         (System.currentTimeMillis() - t0) / 1000, notes.isEmpty() ? "" : "\n" + notes);
             } catch (IOException | RuntimeException e) {
                 result = OwnAnswer.importText(e.getMessage());

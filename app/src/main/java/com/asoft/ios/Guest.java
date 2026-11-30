@@ -1801,7 +1801,7 @@ final class Guest {
                 v ? Emu.qemu26Path(c) : Emu.qemuPath(c));
     }
 
-    static synchronized int pid(Context c) {
+    static int pid(Context c) {
         return pid;
     }
 
