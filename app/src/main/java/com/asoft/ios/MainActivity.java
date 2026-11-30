@@ -382,7 +382,7 @@ public class MainActivity extends Activity {
         scroll.addView(box);
         setContentView(scroll);
 
-        // the logo's iPhone and the name
+        // the logo's iPhone, the name, and the top-bar Settings hub button
         LinearLayout brand = new LinearLayout(this);
         brand.setOrientation(LinearLayout.HORIZONTAL);
         brand.setGravity(Gravity.CENTER_VERTICAL);
@@ -396,7 +396,9 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         title.setLetterSpacing(-0.01f);
         text(names, "iPhone and Apple Watch software, on this phone", 13, DIM);
-        brand.addView(names);
+        brand.addView(names, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView settingsBtn = capsule("⚙ Settings", v -> showSettingsHubDialog());
+        brand.addView(settingsBtn, new LinearLayout.LayoutParams(-2, -2));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.leftMargin = -dp(8);
         blp.bottomMargin = dp(18);
@@ -441,56 +443,42 @@ public class MainActivity extends Activity {
                 top(new LinearLayout.LayoutParams(-1, -2), dp(12)));
         box.addView(buildPanel(pWatch, "watchOS", DeviceView.WATCH, null), top(new LinearLayout.LayoutParams(-1, -2), dp(12)));
 
-        heading(box, "Settings");
-        LinearLayout settings = group(box, 0);
-        freeRamValue = row(settings, "Free memory for iOS", v -> toggleFreeRam());
-        setupScreenValue = row(settings, "Keep screen on during setup", v -> toggleSetupScreen());
-        wadbValue = row(settings, "Wireless debugging", v -> wirelessDebugging());
-        ((View) wadbValue.getParent()).setVisibility(WirelessAdb.supported() ? View.VISIBLE : View.GONE);
-        compat26Value = row(settings, "iOS 26 GPU compatibility", v -> showCompat26Dialog());
-        updateValue = row(settings, "Check for updates", v -> showUpdateDialog());
-        row(settings, "Set up or add a system", v -> startActivity(new Intent(this, SetupActivity.class)));
-        logsValue = row(settings, "Logs", v -> startActivity(new Intent(this, LogsActivity.class)));
-        row(settings, "Engine test", v -> advanced.setVisibility(advanced.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
-
-        advanced = new LinearLayout(this);
-        advanced.setOrientation(LinearLayout.VERTICAL);
-        advanced.setVisibility(View.GONE);
-        advanced.setPadding(dp(4), dp(12), dp(4), 0);
-        box.addView(advanced);
-        text(advanced, "Runs iOS-style code on this phone's CPU the way iOS 16 does here, and reports its speed: "
-                + "useful when trying another phone. Its log opens with a tap; there it can be copied and shared.",
-                13, DIM).setPadding(dp(14), 0, dp(14), dp(12));
-        TextView run = capsule("Run the engine test", v -> {
-            EngineService.start(this, 2, 2, 120);
-            engineLog.setVisibility(View.VISIBLE);
-        });
-        fill(run, true);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2);
-        rlp.leftMargin = dp(14);
-        advanced.addView(run, rlp);
-        engineLog = text(advanced, "", 11, 0xffcfcfcf);
-        engineLog.setTypeface(Typeface.MONOSPACE);
-        // the preview is not the place to select from: it is rewritten as the test writes, which cleared a
-        // selection after a second. A tap opens the same log in Logs, where it can be copied and shared.
-        engineLog.setTextIsSelectable(false);
-        engineLog.setOnClickListener(v -> startActivity(new Intent(this, LogsActivity.class)
-                .putExtra(LogsActivity.EXTRA_ITEM, LogsActivity.RUN + "engine")));
-        engineLog.setPadding(dp(12), dp(10), dp(12), dp(10));
-        engineLog.setBackground(round(0xff111113, 12));
-        engineLog.setLayoutParams(top(new LinearLayout.LayoutParams(-1, -2), dp(12)));
-        engineLog.setVisibility(new File(getExternalFilesDir(null), EngineService.LOG).exists() ? View.VISIBLE : View.GONE);
-        engineLog.post(engineRefresh);
-
         footer = text(box, "", 12.5f, FAINT);
         footer.setGravity(Gravity.CENTER);
         footer.setLayoutParams(top(new LinearLayout.LayoutParams(-1, -2), dp(26)));
 
+        android.content.IntentFilter stopFilter = new android.content.IntentFilter(ApkUpdater.ACTION_STOP_DOWNLOAD);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(stopApkDownloadReceiver, stopFilter, RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(stopApkDownloadReceiver, stopFilter);
+        }
+
         if (saved == null) {
             showCrashOf(getIntent());
+            maybeAutoOpenLastCrashIssue();
         }
         // Clean any leftover update APK / .part files whenever the app is freshly launched after closing
         new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-clean").start();
+    }
+
+    private final android.content.BroadcastReceiver stopApkDownloadReceiver = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context context, Intent intent) {
+            if (ApkUpdater.ACTION_STOP_DOWNLOAD.equals(intent != null ? intent.getAction() : null)) {
+                ApkUpdater.requestStopDownload(MainActivity.this);
+            }
+        }
+    };
+
+    @Override
+    protected void onDestroy() {
+        try {
+            unregisterReceiver(stopApkDownloadReceiver);
+        } catch (IllegalArgumentException ignored) {
+            // already unregistered
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -675,8 +663,10 @@ public class MainActivity extends Activity {
             updateNote.setText(n.text == null ? "" : n.text);
             updateNote.setVisibility(n.text == null ? View.GONE : View.VISIBLE);
         }
-        updateValue.setText(!UpdateCheck.enabled(this) ? "Off"
-                : UpdateCheck.useForkChannel(this) ? "Fork CI" : "Upstream");
+        if (updateValue != null) {
+            updateValue.setText(!UpdateCheck.enabled(this) ? "Off"
+                    : UpdateCheck.useForkChannel(this) ? "Fork CI" : "Upstream");
+        }
     }
 
     private void showUpdateDialog() {
@@ -801,8 +791,9 @@ public class MainActivity extends Activity {
     private void beginVerifiedApkDownload(ApkUpdater.ReleaseAsset asset) {
         AlertDialog progress = new AlertDialog.Builder(this)
                 .setTitle("Downloading " + asset.tag)
-                .setMessage("Downloading " + asset.assetName + "…")
+                .setMessage("Downloading " + asset.assetName + "…\n(Progress is also shown in the status bar notification.)")
                 .setCancelable(false)
+                .setNegativeButton("Stop", (d, w) -> ApkUpdater.requestStopDownload(this))
                 .show();
         new Thread(() -> {
             try {
@@ -828,6 +819,13 @@ public class MainActivity extends Activity {
                         b.setPositiveButton(btn, (d2, w2) -> installOrRequestPermission(res.apkFile));
                     }
                     b.show();
+                });
+            } catch (ApkUpdater.DownloadStoppedException stopped) {
+                runOnUiThread(() -> {
+                    safeDismiss(progress);
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, "Download stopped.", Toast.LENGTH_SHORT).show();
+                    }
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -2230,24 +2228,162 @@ public class MainActivity extends Activity {
 
     // -- the app's settings
 
+    private static final String PREF_AUTO_CRASH_ISSUE = "auto-crash-issue";
+    private static final String PREF_LAST_REPORTED_CRASH_TS = "last-reported-crash-ts";
+
+    private boolean autoCrashIssueEnabled() {
+        return getSharedPreferences("asoft", MODE_PRIVATE).getBoolean(PREF_AUTO_CRASH_ISSUE, true);
+    }
+
+    private void toggleAutoCrashIssue() {
+        boolean next = !autoCrashIssueEnabled();
+        getSharedPreferences("asoft", MODE_PRIVATE).edit().putBoolean(PREF_AUTO_CRASH_ISSUE, next).commit();
+        Toast.makeText(this, next
+                ? "Auto-open crash issue ON (opens pre-filled GitHub issue after an app crash)"
+                : "Auto-open crash issue OFF", Toast.LENGTH_LONG).show();
+        showSettings();
+    }
+
+    /**
+     * When the app crashed on its previous run (files/run/last-app-crash.txt has a newer timestamp)
+     * and Auto-open crash issue is enabled, automatically opens the pre-filled GitHub issue page
+     * on the fork repository once per crash so the user can submit it in one tap.
+     */
+    private void maybeAutoOpenLastCrashIssue() {
+        if (!autoCrashIssueEnabled()) {
+            return;
+        }
+        File f = new File(Guest.runDir(this), CrashHandler.CRASH_FILE);
+        if (!f.isFile() || f.length() == 0) {
+            return;
+        }
+        long mod = f.lastModified();
+        android.content.SharedPreferences sp = getSharedPreferences("asoft", MODE_PRIVATE);
+        long lastReported = sp.getLong(PREF_LAST_REPORTED_CRASH_TS, 0L);
+        if (mod <= lastReported) {
+            return;
+        }
+        sp.edit().putLong(PREF_LAST_REPORTED_CRASH_TS, mod).commit();
+        String trace = RunLogs.tail(f, 3500, java.nio.charset.StandardCharsets.UTF_8);
+        String ver = UpdateCheck.version(this);
+        String title = "App crash report (" + ver + ", " + android.os.Build.MODEL + ")";
+        String body = "Automatic crash report opened after previous app crash.\n\n"
+                + "```text\n" + trace.replace("```", "'''") + "\n```\n";
+        String url = CrashText.issueUrl("JONIMONI09/asoft-ios-android-fork", title, body);
+        try {
+            Toast.makeText(this, "Previous app crash detected — opening pre-filled GitHub issue…", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (RuntimeException e) {
+            AppLog.note(this, "auto crash issue browser failed: " + e);
+        }
+    }
+
+    /** Dedicated organized Settings hub opened from the top-bar Settings button. */
+    private void showSettingsHubDialog() {
+        ScrollView sc = new ScrollView(this);
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(16), dp(8), dp(16), dp(16));
+        sc.addView(container);
+
+        final AlertDialog[] hubRef = new AlertDialog[1];
+        Runnable reopen = () -> {
+            if (hubRef[0] != null) {
+                hubRef[0].dismiss();
+            }
+        };
+
+        heading(container, "System & Memory");
+        LinearLayout sysGroup = group(container, 0);
+        freeRamValue = row(sysGroup, "Free memory for iOS", v -> { reopen.run(); toggleFreeRam(); });
+        wadbValue = row(sysGroup, "Wireless debugging", v -> { reopen.run(); wirelessDebugging(); });
+        ((View) wadbValue.getParent()).setVisibility(WirelessAdb.supported() ? View.VISIBLE : View.GONE);
+        setupScreenValue = row(sysGroup, "Keep screen on during setup", v -> { reopen.run(); toggleSetupScreen(); });
+
+        heading(container, "Compatibility & Diagnostics");
+        LinearLayout diagGroup = group(container, 0);
+        compat26Value = row(diagGroup, "iOS 26 GPU compatibility (#92)", v -> { reopen.run(); showCompat26Dialog(); });
+        TextView autoCrashVal = row(diagGroup, "Auto-open crash report issue", v -> {
+            toggleAutoCrashIssue();
+            if (hubRef[0] != null) {
+                hubRef[0].dismiss();
+                showSettingsHubDialog();
+            }
+        });
+        autoCrashVal.setText(autoCrashIssueEnabled() ? "On" : "Off");
+        logsValue = row(diagGroup, "Logs", v -> { reopen.run(); startActivity(new Intent(this, LogsActivity.class)); });
+        row(diagGroup, "Engine test", v -> { reopen.run(); showEngineTestDialog(); });
+
+        heading(container, "Updates & Systems");
+        LinearLayout appGroup = group(container, 0);
+        updateValue = row(appGroup, "Check for updates", v -> { reopen.run(); showUpdateDialog(); });
+        row(appGroup, "Set up or add a system", v -> { reopen.run(); startActivity(new Intent(this, SetupActivity.class)); });
+
+        showSettings();
+        showUpdate();
+
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("Settings")
+                .setView(sc)
+                .setNegativeButton("Close", null)
+                .show();
+        d.setOnDismissListener(di -> {
+            freeRamValue = null;
+            setupScreenValue = null;
+            wadbValue = null;
+            compat26Value = null;
+            updateValue = null;
+            logsValue = null;
+        });
+        hubRef[0] = d;
+    }
+
+    private void showEngineTestDialog() {
+        File f = new File(getExternalFilesDir(null), EngineService.LOG);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Engine test")
+                .setMessage("Runs iOS-style code on this device's CPU the way iOS 16 does here, and reports its speed. "
+                        + "The output is saved to el0bench.log and can be viewed or shared in Logs.")
+                .setPositiveButton("Run engine test", (d, w) -> {
+                    EngineService.start(this, 2, 2, 120);
+                    Toast.makeText(this, "Engine test started — open Logs to watch el0bench.log.", Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("Close", null);
+        if (f.isFile() && f.length() > 0) {
+            b.setNeutralButton("Open log", (d, w) -> startActivity(new Intent(this, LogsActivity.class)
+                    .putExtra(LogsActivity.EXTRA_ITEM, LogsActivity.RUN + "engine")));
+        }
+        b.show();
+    }
+
     private void showSettings() {
         boolean can = MemoryCleaner.supported(this);
-        freeRamValue.setText(can ? MemoryCleaner.enabled(this) ? "On" : "Off"
-                : ShizukuBridge.available() ? "Grant Shizuku" : "Pair first");
-        setupScreenValue.setText(SetupService.keepScreen(this) ? "On" : "Off");
-        compat26Value.setText(CompatConfig.summary(CompatConfig.load(this)));
+        if (freeRamValue != null) {
+            freeRamValue.setText(can ? MemoryCleaner.enabled(this) ? "On" : "Off"
+                    : ShizukuBridge.available() ? "Grant Shizuku" : "Pair first");
+        }
+        if (setupScreenValue != null) {
+            setupScreenValue.setText(SetupService.keepScreen(this) ? "On" : "Off");
+        }
+        if (compat26Value != null) {
+            compat26Value.setText(CompatConfig.summary(CompatConfig.load(this)));
+        }
         int records = CrashReport.files(this).size();
-        logsValue.setText(records == 0 ? "" : records == 1 ? "1 record" : records + " records");
+        if (logsValue != null) {
+            logsValue.setText(records == 0 ? "" : records == 1 ? "1 record" : records + " records");
+        }
         boolean shizukuOk = ShizukuBridge.granted();
         if (shizukuOk && WadbPairService.running()) {
             WadbPairService.stop(this);
         }
         String pairing = shizukuOk ? null : WadbPairService.state;
-        wadbValue.setText(shizukuOk ? "Shizuku"
-                : pairing != null ? "Pairing…"
-                : !WirelessAdb.paired(this) ? "Not paired"
-                : WirelessAdb.refused(this) ? "Pair again" : WirelessAdb.connected() ? "Connected"
-                : WirelessAdb.switchedOn(this) == 0 ? "Paired, off now" : "Paired");
+        if (wadbValue != null) {
+            wadbValue.setText(shizukuOk ? "Shizuku"
+                    : pairing != null ? "Pairing…"
+                    : !WirelessAdb.paired(this) ? "Not paired"
+                    : WirelessAdb.refused(this) ? "Pair again" : WirelessAdb.connected() ? "Connected"
+                    : WirelessAdb.switchedOn(this) == 0 ? "Paired, off now" : "Paired");
+        }
         showAdbBanner();
     }
 
