@@ -2293,7 +2293,8 @@ public class MainActivity extends Activity {
                 "Opt-in: Bounce ALL host-pointer imports (even 1-VMA)",
                 "Opt-in: Dedicated Turnip KGSL import thread (always)",
                 "Opt-in: Turnip safe debug flags (noubwc,flushall,sysmem)",
-                "Opt-in: Verbose engine memory logging (reims + metal2vulkan)"
+                "Opt-in: Verbose engine memory logging (reims + metal2vulkan)",
+                "Safety: Keep & auto-archive crash/reboot logs (F2FS dir fsync)"
         };
         final boolean[] checked = {
                 cfg.vanillaFallback,
@@ -2307,7 +2308,8 @@ public class MainActivity extends Activity {
                 cfg.allHostBounce,
                 cfg.importThreadAlways,
                 cfg.tuDebugSafe,
-                cfg.verboseEngineLogs
+                cfg.verboseEngineLogs,
+                cfg.keepCrashLogs
         };
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2440,7 +2442,7 @@ public class MainActivity extends Activity {
             final int idx = i;
             boolean lockedOn = enforceLock && (i == 3 || i == 4 || i == 5 || i == 6);
             boolean lockedOff = enforceLock && i == 0;
-            boolean isLogOpt = (i == 1 || i == 2 || i == 11);
+            boolean isLogOpt = (i == 1 || i == 2 || i == 11 || i == 12);
             boolean forcedLogOff = isLogOpt && disableAllLogs[0];
             android.widget.CheckBox cb = new android.widget.CheckBox(this);
             cb.setText(lockedOn ? labels[i] + " [Required — locked ON]"
@@ -2471,7 +2473,7 @@ public class MainActivity extends Activity {
 
         cbDisableAll.setOnCheckedChangeListener((btn, isChecked) -> {
             disableAllLogs[0] = isChecked;
-            for (int logIdx : new int[] {1, 2, 11}) {
+            for (int logIdx : new int[] {1, 2, 11, 12}) {
                 android.widget.CheckBox logCb = boxes[logIdx];
                 if (logCb == null) {
                     continue;
@@ -2508,6 +2510,7 @@ public class MainActivity extends Activity {
             cfg.importThreadAlways = checked[9];
             cfg.tuDebugSafe = checked[10];
             cfg.verboseEngineLogs = !disableAllLogs[0] && checked[11];
+            cfg.keepCrashLogs = !disableAllLogs[0] && checked[12];
             CompatConfig.save(this, cfg);
             CompatConfig.markGpuPromptHandled(this);
             if (cfg.disableAllLogging) {
@@ -2671,6 +2674,10 @@ public class MainActivity extends Activity {
                 return "What it does: Enables verbose reims vGPU and metal2vulkan memory debug logging.\n\n"
                         + "When to enable it: Only when a developer asks for detailed GPU memory allocation logs.\n\n"
                         + "When to leave it OFF: Normal use (produces very large log files and slows down execution).";
+            case 12:
+                return "What it does: Pre-creates log files and fsyncs the parent directory (F2FS-safe) before launching QEMU, and automatically archives surviving logs (kgsl-trace.txt, serial.txt, qemu-stderr.txt, app.txt) into Settings > Logs on next startup if the device hard-reboots.\n\n"
+                        + "When to enable it: Recommended ON as a safety setting (negligible overhead; essential for Issue #92 reboot tests).\n\n"
+                        + "When to leave it OFF: Automatically turned OFF when \"Force disable ALL logging\" is enabled.";
             default:
                 return "What it does: Changes an advanced iOS 26 GPU compatibility option.\n\n"
                         + "When to enable it: Only when troubleshooting a specific iOS 26 GPU crash.\n\n"

@@ -170,6 +170,23 @@ Java_com_asoft_ios_Render_spawn(JNIEnv *env, jclass cls, jobjectArray jargv, job
     if (log < 0 && sync_log) {
         log = open(lc, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     }
+    if (log >= 0 && sync_log) {
+        const char *sl = strrchr(lc, '/');
+        if (sl && sl > lc) {
+            size_t dlen = (size_t)(sl - lc);
+            char *dir = malloc(dlen + 1);
+            if (dir) {
+                memcpy(dir, lc, dlen);
+                dir[dlen] = '\0';
+                int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (dfd >= 0) {
+                    (void)fsync(dfd);
+                    close(dfd);
+                }
+                free(dir);
+            }
+        }
+    }
     (*env)->ReleaseStringUTFChars(env, jlog, lc);
     int null = open("/dev/null", O_RDONLY | O_CLOEXEC);
     const char *cc = (*env)->GetStringUTFChars(env, jcwd, NULL);

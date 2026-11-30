@@ -63,8 +63,29 @@ final class RunLogs {
                 StandardCharsets.UTF_8, true);
         item(out, "kgsl-trace", "KGSL & Vulkan shim trace", "Sync-written Vulkan host imports and KGSL ioctls",
                 new File(run, CompatConfig.TRACE_FILE), LATIN1, true);
+        item(out, "app-log", "App log (app.txt)", "App decisions, GPU compat flags, starts, saves, and reboot archive events",
+                new File(run, "app.txt"), StandardCharsets.UTF_8, true);
         item(out, "boot-diag", "Boot & stall diagnostics", "App version, files/permissions, QEMU thread state, optional WADB check",
                 new File(run, BootDiagnostics.FILE_NAME), StandardCharsets.UTF_8, true);
+        // Preserved hard-reboot archives (newest first, never overwritten by the next boot)
+        File[] reboots = log.listFiles(f -> f.isDirectory() && f.getName().startsWith(AppLog.REBOOT_DIR_PREFIX));
+        if (reboots != null && reboots.length > 0) {
+            Arrays.sort(reboots, (a, b) -> b.getName().compareTo(a.getName()));
+            for (File rd : reboots) {
+                String stamp = rd.getName().substring(AppLog.REBOOT_DIR_PREFIX.length());
+                File[] files = rd.listFiles();
+                if (files == null) continue;
+                Arrays.sort(files, Comparator.comparing(File::getName));
+                for (File f : files) {
+                    if (f.isFile() && f.length() > 0) {
+                        item(out, "reboot:" + stamp + ":" + f.getName(),
+                                "Reboot " + stamp + ": " + f.getName(),
+                                "Auto-archived after hard reboot (F2FS-synced)",
+                                f, LATIN1, false);
+                    }
+                }
+            }
+        }
         item(out, "engine", "Engine test log", "What the engine test measured (el0bench.log)",
                 new File(c.getExternalFilesDir(null), EngineService.LOG), StandardCharsets.UTF_8, false);
         item(out, "last-console", "Previous run: console", "The end of the boot before this one",
