@@ -186,6 +186,80 @@ final class RunLogs {
                 + recovered;
     }
 
+    /** Fast check: returns true if the start or end (up to 64 KB each) of @f contains 0x00 NUL bytes. */
+    static boolean hasNulBytes(File f) {
+        if (f == null || !f.isFile() || f.length() <= 0) {
+            return false;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+            long len = raf.length();
+            int chunk = (int) Math.min(len, 65_536L);
+            byte[] buf = new byte[chunk];
+            raf.seek(0);
+            raf.readFully(buf);
+            for (byte b : buf) {
+                if (b == 0) {
+                    return true;
+                }
+            }
+            if (len > chunk) {
+                raf.seek(len - chunk);
+                raf.readFully(buf);
+                for (byte b : buf) {
+                    if (b == 0) {
+                        return true;
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            // unreadable
+        }
+        return false;
+    }
+
+    /**
+     * Self-heals a single F2FS NUL-damaged log file:
+     * - If readable text survived, rewrites the file cleanly with ONLY the surviving text (0 NUL bytes) + fsync.
+     * - If 100% NUL-filled (no readable text), replaces it with a fresh empty file + fsync so new logs write cleanly.
+     * Returns true if the file was damaged and repaired/reset.
+     */
+    static boolean repairFileIfDamaged(File f) {
+        if (!hasNulBytes(f)) {
+            return false;
+        }
+        try {
+            long len = f.length();
+            int maxRead = (int) Math.min(len, 512_000L);
+            byte[] rawBytes = new byte[maxRead];
+            try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                raf.seek(Math.max(0L, len - maxRead));
+                raf.readFully(rawBytes);
+            }
+            StringBuilder clean = new StringBuilder();
+            for (byte b : rawBytes) {
+                int ch = b & 0xff;
+                if (ch == 0) {
+                    continue;
+                }
+                if (ch == '\n' || ch == '\r' || ch == '\t' || ch >= 0x20) {
+                    clean.append((char) ch);
+                }
+            }
+            String recovered = clean.toString().trim();
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false)) {
+                if (!recovered.isEmpty()) {
+                    fos.write((recovered + "\n").getBytes(StandardCharsets.ISO_8859_1));
+                }
+                fos.flush();
+                fos.getFD().sync();
+            }
+            AppLog.fsyncDir(f.getParentFile());
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
     static String size(long b) {
         return b >= 1_000_000 ? String.format(Locale.ROOT, "%.1f MB", b / 1e6)
                 : String.format(Locale.ROOT, "%d KB", Math.max(1, b / 1000));

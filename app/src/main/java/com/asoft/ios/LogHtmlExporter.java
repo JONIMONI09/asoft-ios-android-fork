@@ -64,10 +64,17 @@ final class LogHtmlExporter {
         final String gpuSummary;
         final String compatSummary;
         final String perfSummary;
+        final String loggingSummary;
         final List<LogEntry> entries;
 
         ReportData(String generatedAt, String appVersion, String deviceModel, String androidVersion,
                    String gpuSummary, String compatSummary, String perfSummary, List<LogEntry> entries) {
+            this(generatedAt, appVersion, deviceModel, androidVersion, gpuSummary, compatSummary, perfSummary, "", entries);
+        }
+
+        ReportData(String generatedAt, String appVersion, String deviceModel, String androidVersion,
+                   String gpuSummary, String compatSummary, String perfSummary, String loggingSummary,
+                   List<LogEntry> entries) {
             this.generatedAt = generatedAt;
             this.appVersion = appVersion;
             this.deviceModel = deviceModel;
@@ -75,6 +82,7 @@ final class LogHtmlExporter {
             this.gpuSummary = gpuSummary;
             this.compatSummary = compatSummary;
             this.perfSummary = perfSummary;
+            this.loggingSummary = loggingSummary == null ? "" : loggingSummary;
             this.entries = entries;
         }
     }
@@ -129,8 +137,9 @@ final class LogHtmlExporter {
         Map<String, String> pre = CrashReport.prefixes(c);
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
         List<LogEntry> entries = new ArrayList<>();
+        File run = Guest.runDir(c);
 
-        // 1. All RunLogs (includes serial.txt, app.txt, qemu-stderr.txt, kgsl-trace.txt, reboot-* archives, etc.)
+        // 1. All RunLogs (includes serial.txt, app.txt, qemu-stderr.txt, qemu.log, kgsl-trace.txt, reboot-* archives, etc.)
         for (RunLogs.Item it : RunLogs.all(c)) {
             String raw = RunLogs.tail(it.file, MAX_BYTES_PER_LOG, it.charset);
             String scrubbed = CrashText.scrub(raw, pre);
@@ -142,7 +151,23 @@ final class LogHtmlExporter {
             entries.add(new LogEntry(it.key, it.title, cat, it.meta, it.length(), mod, scrubbed));
         }
 
-        // 2. GPU Check report
+        // 2. UI Freeze / ANR watchdog log & optional touch latency log
+        File uiFreeze = new File(run, FreezeWatchdog.FILE_NAME);
+        if (uiFreeze.isFile() && uiFreeze.length() > 0) {
+            String raw = RunLogs.tail(uiFreeze, MAX_BYTES_PER_LOG, StandardCharsets.UTF_8);
+            entries.add(new LogEntry("ui-freeze", "UI Freeze / ANR Watchdog", "Crash Record",
+                    "Main-thread stall snapshot", uiFreeze.length(),
+                    fmt.format(new Date(uiFreeze.lastModified())), CrashText.scrub(raw, pre)));
+        }
+        File touchLog = new File(run, "touch.txt");
+        if (touchLog.isFile() && touchLog.length() > 0) {
+            String raw = RunLogs.tail(touchLog, MAX_BYTES_PER_LOG, StandardCharsets.UTF_8);
+            entries.add(new LogEntry("touch-log", "Touch Diagnostics (touch.txt)", "Input",
+                    "Optional touchlog capture", touchLog.length(),
+                    fmt.format(new Date(touchLog.lastModified())), CrashText.scrub(raw, pre)));
+        }
+
+        // 3. GPU Check report
         GpuCheck.Result gpu = GpuCheck.last(c);
         String gpuSum = "Not run";
         if (gpu != null) {
@@ -153,9 +178,9 @@ final class LogHtmlExporter {
             }
         }
 
-        // 3. Recent CrashReport records (up to 6 newest)
+        // 4. Recent CrashReport records (up to 10 newest)
         List<File> recFiles = CrashReport.files(c);
-        int cap = Math.min(recFiles.size(), 6);
+        int cap = Math.min(recFiles.size(), 10);
         for (int i = 0; i < cap; i++) {
             CrashReport.Record r = CrashReport.parse(recFiles.get(i), true);
             if (r == null) {
@@ -166,8 +191,8 @@ final class LogHtmlExporter {
                     r.time + " · " + r.kind, txt.length(), r.time, txt));
         }
 
-        // 4. Uncaught app crash file (if present)
-        File appCrash = new File(Guest.runDir(c), CrashHandler.CRASH_FILE);
+        // 5. Uncaught app crash file (if present)
+        File appCrash = new File(run, CrashHandler.CRASH_FILE);
         if (appCrash.isFile() && appCrash.length() > 0) {
             String raw = RunLogs.tail(appCrash, MAX_BYTES_PER_LOG, StandardCharsets.UTF_8);
             entries.add(new LogEntry("last-app-crash", "Last App Crash (Java/ANR)", "Crash Record",
@@ -177,6 +202,12 @@ final class LogHtmlExporter {
 
         CompatConfig.Config compat = CompatConfig.load(c);
         PerfConfig perf = PerfConfig.load(c);
+        String logStatus = (compat.disableAllLogging ? "ALL OFF" : "Active")
+                + " · keepCrash=" + (compat.keepCrashLogs ? "ON" : "OFF")
+                + " · O_SYNC=" + (compat.syncLogging ? "ON" : "OFF")
+                + " · kgslTrace=" + (compat.kgslTrace ? "ON" : "OFF")
+                + " · qemu.log=" + (perf.disableQemuLog ? "OFF" : "ON")
+                + " · touchTiming=" + (perf.logInteractionTiming ? "ON" : "OFF");
         return new ReportData(
                 fmt.format(new Date()),
                 UpdateCheck.version(c),
@@ -185,6 +216,7 @@ final class LogHtmlExporter {
                 gpuSum,
                 CompatConfig.summary(compat),
                 perf.summaryLine(),
+                logStatus,
                 entries);
     }
 
@@ -352,8 +384,9 @@ final class LogHtmlExporter {
                 .append("</style>\n</head>\n<body>\n<div class=\"wrap\">\n")
                 .append("<div class=\"top\"><div class=\"brand\"><div><h1>ASoftware Diagnostic Dossier</h1>")
                 .append("<div class=\"sub\">Offline interactive log analyzer · Exported ").append(htmlEsc(d.generatedAt)).append("</div></div></div>")
-                .append("<div style=\"display:flex;gap:8px\"><button class=\"btn\" id=\"btnTheme\">Light / Dark</button>")
-                .append("<button class=\"btn\" id=\"btnCopy\">Copy visible</button></div></div>\n")
+                .append("<div style=\"display:flex;flex-wrap:wrap;gap:8px\"><button class=\"btn\" id=\"btnTheme\">Light / Dark</button>")
+                .append("<button class=\"btn\" id=\"btnCopy\">Copy visible</button>")
+                .append("<button class=\"btn\" id=\"btnDlTxt\">Download .txt</button></div></div>\n")
                 .append("<div class=\"grid\">")
                 .append("<div class=\"kpi\"><div class=\"k\">Collected Logs</div><div class=\"v\">").append(d.entries.size()).append("</div></div>")
                 .append("<div class=\"kpi\"><div class=\"k\">Total Lines</div><div class=\"v\">").append(totalLines).append("</div></div>")
@@ -368,6 +401,7 @@ final class LogHtmlExporter {
                 .append("<div><span>GPU Check:</span> ").append(htmlEsc(d.gpuSummary)).append("</div>")
                 .append("<div><span>GPU Compat (#92):</span> ").append(htmlEsc(d.compatSummary)).append("</div>")
                 .append("<div><span>Performance:</span> ").append(htmlEsc(d.perfSummary)).append("</div>")
+                .append(d.loggingSummary.isEmpty() ? "" : "<div><span>Logging:</span> " + htmlEsc(d.loggingSummary) + "</div>")
                 .append("</div></div>\n")
                 .append("<div class=\"charts\">")
                 .append("<div class=\"card\"><div class=\"chart-title\"><span>Severity &amp; Signal Breakdown</span><span id=\"sevMeta\"></span></div><div id=\"sevChart\"></div></div>")
@@ -380,6 +414,8 @@ final class LogHtmlExporter {
                 .append("<input class=\"timein\" type=\"text\" id=\"tfilter\" placeholder=\"Time (e.g. 17:22)\">")
                 .append("<button class=\"btn\" id=\"btnRegex\">Regex</button>")
                 .append("<button class=\"btn on\" id=\"btnWrap\">Wrap</button>")
+                .append("<button class=\"btn\" id=\"btnFirstErr\">First Error</button>")
+                .append("<button class=\"btn\" id=\"btnLatest\">Latest</button>")
                 .append("<button class=\"btn\" id=\"btnClear\">Reset</button>")
                 .append("</div>")
                 .append("<div class=\"chips\" id=\"chips\"></div>")
@@ -402,8 +438,9 @@ final class LogHtmlExporter {
                 .append("function classify(l){const x=l.toLowerCase();if(/panic|fatal|segv|abort|error|crash|exception|failed/.test(x))return 'err';if(/warn|timeout|refused|dropped|damaged log|recovered log/.test(x))return 'warn';return 'ok';}\n")
                 .append("function extractTime(l){let m=l.match(/\\b(\\d{2}:\\d{2})(?::\\d{2})?\\b/);if(m)return m[1];m=l.match(/^\\[(\\d+)\\.\\d+/);if(m)return 'T+'+Math.floor(+m[1]/10)*10+'s';return null;}\n")
                 .append("function getLines(){const out=[];const src=activeId==='__ALL__'?LOGS:LOGS.filter(x=>x.id===activeId);for(const g of src){const arr=g.text.split(/\\r?\\n/);for(let i=0;i<arr.length;i++){if(i===arr.length-1&&arr[i]==='')continue;out.push({src:g.title,ln:i+1,raw:arr[i],cls:classify(arr[i]),ts:extractTime(arr[i])});}}return out;}\n")
-                .append("function renderPills(){const el=document.getElementById('pills');el.innerHTML='';const allBtn=document.createElement('button');allBtn.className='pill'+(activeId==='__ALL__'?' active':'');allBtn.innerHTML='All Logs ('+LOGS.length+')';allBtn.onclick=()=>{activeId='__ALL__';render();};el.appendChild(allBtn);for(const g of LOGS){const b=document.createElement('button');b.className='pill'+(activeId===g.id?' active':'');b.innerHTML=esc(g.title)+' <span style=\"opacity:.7\">('+(g.bytes>=1e6?(g.bytes/1e6).toFixed(1)+'MB':Math.max(1,Math.round(g.bytes/1000))+'KB')+')</span>'+(g.err>0?' <span class=\"badge\">'+g.err+'</span>':'');b.onclick=()=>{activeId=g.id;render();};el.appendChild(b);}}\n")
-                .append("function renderChips(){const el=document.getElementById('chips');el.innerHTML='';for(const c of CHIPS){const b=document.createElement('button');b.className='chip'+(activeChip===c.id?' on':'');b.textContent=c.label;b.onclick=()=>{activeChip=activeChip===c.id?null:c.id;render();};el.appendChild(b);}}\n")
+                .append("function appendHighlighted(parent,raw,rx,qv){if(!rx||!qv){parent.appendChild(document.createTextNode(raw));return;}rx.lastIndex=0;let last=0,m;while((m=rx.exec(raw))!==null){if(m[0].length===0){rx.lastIndex++;continue;}if(m.index>last)parent.appendChild(document.createTextNode(raw.slice(last,m.index)));const mk=document.createElement('mark');mk.textContent=m[0];parent.appendChild(mk);last=m.index+m[0].length;}if(last<raw.length)parent.appendChild(document.createTextNode(raw.slice(last)));}\n")
+                .append("function renderPills(){const el=document.getElementById('pills');el.textContent='';const allBtn=document.createElement('button');allBtn.className='pill'+(activeId==='__ALL__'?' active':'');allBtn.textContent='All Logs ('+LOGS.length+')';allBtn.onclick=()=>{activeId='__ALL__';render();};el.appendChild(allBtn);for(const g of LOGS){const b=document.createElement('button');b.className='pill'+(activeId===g.id?' active':'');b.appendChild(document.createTextNode(g.title+' '));const sz=document.createElement('span');sz.style.opacity='.7';sz.textContent='('+(g.bytes>=1e6?(g.bytes/1e6).toFixed(1)+'MB':Math.max(1,Math.round(g.bytes/1000))+'KB')+')';b.appendChild(sz);if(g.err>0){const bd=document.createElement('span');bd.className='badge';bd.textContent=String(g.err);b.appendChild(document.createTextNode(' '));b.appendChild(bd);}b.onclick=()=>{activeId=g.id;render();};el.appendChild(b);}}\n")
+                .append("function renderChips(){const el=document.getElementById('chips');el.textContent='';for(const c of CHIPS){const b=document.createElement('button');b.className='chip'+(activeChip===c.id?' on':'');b.textContent=c.label;b.onclick=()=>{activeChip=activeChip===c.id?null:c.id;render();};el.appendChild(b);}}\n")
                 .append("function renderCharts(rows){let err=0,warn=0,gpu=0,ok=0;const buckets=new Map();for(const r of rows){if(r.cls==='err')err++;else if(r.cls==='warn')warn++;else ok++;if(/kgsl|vkqueue|vkalloc|turnip|reims|ioctl/i.test(r.raw))gpu++;if(r.ts){const b=buckets.get(r.ts)||{t:0,e:0};b.t++;if(r.cls==='err')b.e++;buckets.set(r.ts,b);}}\n")
                 .append("const tot=Math.max(1,rows.length);const items=[{l:'Errors / Panics',v:err,c:'var(--red)'},{l:'Warnings',v:warn,c:'var(--orange)'},{l:'KGSL / GPU',v:gpu,c:'var(--blue)'},{l:'Normal / Info',v:ok,c:'var(--green)'}];\n")
                 .append("let s='<svg viewBox=\"0 0 360 112\" height=\"112\">';items.forEach((it,i)=>{const y=6+i*26;const w=Math.max(2,Math.round((it.v/tot)*200));s+='<text x=\"0\" y=\"'+(y+13)+'\" fill=\"var(--dim)\" font-size=\"11\">'+it.l+'</text><rect x=\"110\" y=\"'+(y+2)+'\" width=\"200\" height=\"14\" rx=\"4\" fill=\"var(--surf2)\"/><rect x=\"110\" y=\"'+(y+2)+'\" width=\"'+w+'\" height=\"14\" rx=\"4\" fill=\"'+it.c+'\"/><text x=\"318\" y=\"'+(y+13)+'\" fill=\"var(--text)\" font-size=\"11\" font-weight=\"600\">'+it.v+'</text>';});s+='</svg>';document.getElementById('sevChart').innerHTML=s;document.getElementById('sevMeta').textContent=rows.length+' lines';\n")
@@ -412,17 +449,20 @@ final class LogHtmlExporter {
                 .append("const maxV=Math.max(1,...keys.map(k=>buckets.get(k).t));const bw=Math.floor(340/keys.length);let tl='<svg viewBox=\"0 0 360 112\" height=\"112\">';keys.forEach((k,i)=>{const b=buckets.get(k);const bh=Math.max(4,Math.round((b.t/maxV)*76));const eh=b.e?Math.max(3,Math.round((b.e/maxV)*76)):0;const x=10+i*bw;const y=86-bh;tl+='<g class=\"bar-hit\" data-ts=\"'+esc(k)+'\"><title>'+esc(k)+': '+b.t+' lines ('+b.e+' errors)</title><rect x=\"'+x+'\" y=\"'+y+'\" width=\"'+Math.max(4,bw-3)+'\" height=\"'+bh+'\" rx=\"2\" fill=\"var(--blue)\"/>'+(eh?'<rect x=\"'+x+'\" y=\"'+(86-eh)+'\" width=\"'+Math.max(4,bw-3)+'\" height=\"'+eh+'\" rx=\"2\" fill=\"var(--red)\"/>':'')+'</g>';if(i===0||i===keys.length-1||i===Math.floor(keys.length/2)){tl+='<text x=\"'+(x+2)+'\" y=\"104\" fill=\"var(--dim)\" font-size=\"9.5\">'+esc(k)+'</text>';}});tl+='</svg>';const tlEl=document.getElementById('tlChart');tlEl.innerHTML=tl;tlEl.querySelectorAll('.bar-hit').forEach(g=>g.onclick=()=>{document.getElementById('tfilter').value=g.dataset.ts;render();});}\n")
                 .append("function render(){renderPills();renderChips();const all=getLines();renderCharts(all);const qv=document.getElementById('q').value.trim();const tv=document.getElementById('tfilter').value.trim().toLowerCase();const chip=CHIPS.find(c=>c.id===activeChip);let rx=null;if(qv){try{rx=useRegex?new RegExp(qv,'gi'):new RegExp(qv.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&'),'gi');}catch(e){rx=null;}}\n")
                 .append("const out=[];for(const r of all){if(chip&&!chip.rx.test(r.raw))continue;if(tv&&r.raw.toLowerCase().indexOf(tv)<0)continue;if(qv){if(rx){rx.lastIndex=0;if(!rx.test(r.raw))continue;}else if(r.raw.toLowerCase().indexOf(qv.toLowerCase())<0)continue;}out.push(r);}currentShown=out;\n")
-                .append("const limit=2500;const slice=out.length>limit?out.slice(out.length-limit):out;const box=document.getElementById('logbox');let html='';for(const r of slice){let t=esc(r.raw);if(rx&&qv){rx.lastIndex=0;t=t.replace(rx,m=>'<mark>'+m+'</mark>');}html+='<div class=\"row '+r.cls+'\"><span class=\"ln\">'+r.ln+'</span>'+(activeId==='__ALL__'?'<span class=\"src\" title=\"'+esc(r.src)+'\">'+esc(r.src)+'</span>':'')+'<span class=\"txt\">'+t+'</span></div>';}\n")
-                .append("box.innerHTML=html||'<div style=\"padding:24px;color:var(--dim);text-align:center\">No log lines match the current filter.</div>';\n")
+                .append("const limit=2500;const slice=out.length>limit?out.slice(out.length-limit):out;const box=document.getElementById('logbox');box.textContent='';\n")
+                .append("if(!slice.length){const emp=document.createElement('div');emp.style.cssText='padding:24px;color:var(--dim);text-align:center';emp.textContent='No log lines match the current filter.';box.appendChild(emp);}else{const frag=document.createDocumentFragment();for(const r of slice){const row=document.createElement('div');row.className='row '+r.cls;const ln=document.createElement('span');ln.className='ln';ln.textContent=String(r.ln);row.appendChild(ln);if(activeId==='__ALL__'){const sp=document.createElement('span');sp.className='src';sp.title=r.src;sp.textContent=r.src;row.appendChild(sp);}const tx=document.createElement('span');tx.className='txt';appendHighlighted(tx,r.raw,rx,qv);row.appendChild(tx);frag.appendChild(row);}box.appendChild(frag);}\n")
                 .append("document.getElementById('stCount').textContent='Showing '+slice.length+' of '+out.length+' matching lines (total '+all.length+')';\n")
                 .append("document.getElementById('stHint').textContent=out.length>limit?'Showing newest '+limit+' matching lines for smooth scrolling':'';\n")
                 .append("document.getElementById('selMeta').textContent=activeId==='__ALL__'?'Combined view':(LOGS.find(x=>x.id===activeId)||{}).meta||'';}\n")
                 .append("document.getElementById('q').oninput=render;document.getElementById('tfilter').oninput=render;\n")
                 .append("document.getElementById('btnRegex').onclick=e=>{useRegex=!useRegex;e.target.classList.toggle('on',useRegex);render();};\n")
                 .append("document.getElementById('btnWrap').onclick=e=>{wrap=!wrap;e.target.classList.toggle('on',wrap);document.getElementById('logbox').classList.toggle('wraplines',wrap);};\n")
+                .append("document.getElementById('btnFirstErr').onclick=()=>{const el=document.querySelector('#logbox .row.err');if(el)el.scrollIntoView({behavior:'smooth',block:'center'});};\n")
+                .append("document.getElementById('btnLatest').onclick=()=>{const b=document.getElementById('logbox');b.scrollTop=b.scrollHeight;};\n")
                 .append("document.getElementById('btnClear').onclick=()=>{document.getElementById('q').value='';document.getElementById('tfilter').value='';activeChip=null;useRegex=false;document.getElementById('btnRegex').classList.remove('on');render();};\n")
                 .append("document.getElementById('btnTheme').onclick=()=>document.body.classList.toggle('light');\n")
                 .append("document.getElementById('btnCopy').onclick=()=>{const txt=currentShown.map(r=>r.raw).join('\\n');if(navigator.clipboard)navigator.clipboard.writeText(txt).then(()=>alert('Copied '+currentShown.length+' lines'));};\n")
+                .append("document.getElementById('btnDlTxt').onclick=()=>{const txt=currentShown.map(r=>(activeId==='__ALL__'?'['+r.src+'] ':'')+r.raw).join('\\n');const blob=new Blob([txt],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ASoftware-Logs-Filtered.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);};\n")
                 .append("render();\n</script>\n</body>\n</html>\n");
         return h.toString();
     }

@@ -57,8 +57,42 @@ public class LogHtmlExporterTest {
         assertTrue(html.contains("nubia NP03J"));
         assertTrue(html.contains("sevChart"));
         assertTrue(html.contains("tlChart"));
+        assertTrue(html.contains("createTextNode"));
+        assertTrue(html.contains("btnDlTxt"));
+        assertTrue(html.contains("btnFirstErr"));
         // Verify raw </script> from log text was escaped to \u003c/script\u003e
         assertFalse(html.contains("</script><script>alert(1)</script>"));
         assertTrue(html.contains("\\u003c/script\\u003e"));
+    }
+
+    @Test
+    public void repairFileIfDamagedResetsAllNulAndRecoversPartialFiles() throws Exception {
+        java.io.File allNul = java.io.File.createTempFile("asoft-allnul-", ".txt");
+        java.io.File partial = java.io.File.createTempFile("asoft-partial-", ".txt");
+        try {
+            // 1. 42 KB all-NUL file -> reset to 0 bytes so fresh logs write cleanly
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(allNul)) {
+                fos.write(new byte[42_000]);
+            }
+            assertTrue(RunLogs.hasNulBytes(allNul));
+            assertTrue(RunLogs.repairFileIfDamaged(allNul));
+            assertEquals(0L, allNul.length());
+            assertFalse(RunLogs.hasNulBytes(allNul));
+
+            // 2. Partial NUL file -> rewritten cleanly with surviving text and 0 NULs
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(partial)) {
+                fos.write(new byte[4096]);
+                fos.write("17:22:01 surviving line\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+            }
+            assertTrue(RunLogs.hasNulBytes(partial));
+            assertTrue(RunLogs.repairFileIfDamaged(partial));
+            assertFalse(RunLogs.hasNulBytes(partial));
+            String after = RunLogs.tail(partial, 4096, java.nio.charset.StandardCharsets.ISO_8859_1);
+            assertTrue(after.contains("17:22:01 surviving line"));
+            assertFalse(after.contains("[Recovered log:"));
+        } finally {
+            allNul.delete();
+            partial.delete();
+        }
     }
 }

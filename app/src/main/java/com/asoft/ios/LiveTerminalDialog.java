@@ -80,7 +80,10 @@ final class LiveTerminalDialog {
         list.add(new Source("QEMU stderr (qemu-stderr.txt)",
                 new File(run, "qemu-stderr.txt"), new File(logDir, "last-qemu-stderr.txt"), null));
         list.add(new Source("QEMU guest errors (qemu.log)",
-                new File(run, "qemu.log"), null, null));
+                new File(run, "qemu.log"), null,
+                perf.disableQemuLog
+                        ? "[Disabled by setting]\nQEMU guest_errors log is turned OFF in Advanced performance > Disable QEMU guest_errors log (-d off).\nTurn that switch OFF there and restart iOS to record qemu.log."
+                        : null));
         list.add(new Source("QEMU command line (cmdline.txt)",
                 new File(run, "cmdline.txt"), null, null));
         list.add(new Source("KGSL & Vulkan shim trace (kgsl-trace.txt)",
@@ -100,6 +103,23 @@ final class LiveTerminalDialog {
                 new File(logDir, "last-serial.txt"), null, null));
         list.add(new Source("Previous run: QEMU stderr",
                 new File(logDir, "last-qemu-stderr.txt"), null, null));
+
+        // Include preserved hard-reboot archives (newest first)
+        File[] reboots = logDir.listFiles(f -> f.isDirectory() && f.getName().startsWith(AppLog.REBOOT_DIR_PREFIX));
+        if (reboots != null && reboots.length > 0) {
+            java.util.Arrays.sort(reboots, (x, y) -> y.getName().compareTo(x.getName()));
+            for (File rd : reboots) {
+                String stamp = rd.getName().substring(AppLog.REBOOT_DIR_PREFIX.length());
+                File[] files = rd.listFiles();
+                if (files == null) continue;
+                java.util.Arrays.sort(files, java.util.Comparator.comparing(File::getName));
+                for (File f : files) {
+                    if (f.isFile() && f.length() > 0) {
+                        list.add(new Source("Reboot " + stamp + ": " + f.getName(), f, null, null));
+                    }
+                }
+            }
+        }
 
         // Include any kept setup logs from RunLogs
         File[] kept = new File(PhoneSetup26.work(a), "phone/logs").listFiles();
@@ -134,6 +154,7 @@ final class LiveTerminalDialog {
         }
 
         float d = a.getResources().getDisplayMetrics().density;
+        int dp6 = Math.round(6 * d);
         int dp8 = Math.round(8 * d);
         int dp12 = Math.round(12 * d);
 
@@ -152,7 +173,7 @@ final class LiveTerminalDialog {
         topRow.addView(spSource, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         CheckBox cbLive = new CheckBox(a);
-        cbLive.setText("Live follow");
+        cbLive.setText("Live");
         cbLive.setChecked(true);
         topRow.addView(cbLive, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -170,7 +191,7 @@ final class LiveTerminalDialog {
         filterRow.addView(etSearch, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f));
 
         EditText etDate = new EditText(a);
-        etDate.setHint("Date (MM-dd / HH:)");
+        etDate.setHint("Time (MM-dd / HH:)");
         etDate.setSingleLine(true);
         etDate.setTextSize(13);
         filterRow.addView(etDate, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f));
@@ -188,15 +209,23 @@ final class LiveTerminalDialog {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         root.addView(filterRow);
 
+        // Quick severity/topic filter + action toolbar
+        LinearLayout chipRow = new LinearLayout(a);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setGravity(Gravity.CENTER_VERTICAL);
+        chipRow.setPadding(0, dp6 / 2, 0, dp6 / 2);
+        final int[] sevMode = {0}; // 0=All, 1=Errors, 2=Warnings, 3=GPU
+        String[] sevLabels = {"All", "Errors", "Warn", "GPU"};
+        Button[] sevBtns = new Button[sevLabels.length];
+
         TextView tvMeta = new TextView(a);
         tvMeta.setTextSize(11);
         tvMeta.setPadding(0, dp8 / 2, 0, dp8 / 2);
-        root.addView(tvMeta);
 
         ScrollView scroll = new ScrollView(a);
         scroll.setBackgroundColor(0xff111418);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Math.round(340 * d));
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.round(320 * d));
         TextView tvLog = new TextView(a);
         tvLog.setTypeface(Typeface.MONOSPACE);
         tvLog.setTextSize(11);
@@ -204,7 +233,6 @@ final class LiveTerminalDialog {
         tvLog.setPadding(dp8, dp8, dp8, dp8);
         tvLog.setTextIsSelectable(true);
         scroll.addView(tvLog);
-        root.addView(scroll, slp);
 
         final Handler handler = new Handler(Looper.getMainLooper());
         final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -217,6 +245,7 @@ final class LiveTerminalDialog {
         final long[] lastLen = {-1L};
         final long[] lastMod = {-1L};
         final String[] lastRaw = {""};
+        final String[] lastShown = {""};
         final int[] gen = {0};
 
         Runnable refreshAsync = () -> {
@@ -227,6 +256,7 @@ final class LiveTerminalDialog {
             final Source src = sources.get(selIndex[0]);
             final String q = etSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
             final String dt = etDate.getText().toString().trim().toLowerCase(Locale.ROOT);
+            final int sev = sevMode[0];
             final boolean live = cbLive.isChecked();
             worker.execute(() -> {
                 if (closed[0] || myGen != gen[0]) {
@@ -253,17 +283,17 @@ final class LiveTerminalDialog {
                 }
                 String raw = lastRaw[0];
                 int totalLines = countLines(raw);
-                String filtered = filterLines(raw, q, dt);
+                String filtered = filterLines(raw, q, dt, sev);
                 int shownLines = countLines(filtered);
                 String displayText = filtered.isEmpty()
                         ? (raw.isEmpty() ? "(log file is empty or not created yet)" : "(no lines match the current filter)")
                         : filtered;
+                lastShown[0] = filtered;
                 String fname = f != null ? f.getName() : "none";
-                String modeNote = sources.size() == 1 ? " · iOS only" : "";
                 String meta = String.format(Locale.ROOT,
-                        "%s (%.1f KB) · showing %d / %d lines%s%s",
+                        "%s (%.1f KB) · showing %d / %d lines%s",
                         fname, len / 1024.0, shownLines, totalLines,
-                        live ? " · LIVE" : " · PAUSED", modeNote);
+                        live ? " · LIVE" : " · PAUSED");
                 a.runOnUiThread(() -> {
                     if (closed[0] || a.isFinishing() || a.isDestroyed() || myGen != gen[0]) {
                         return;
@@ -276,6 +306,53 @@ final class LiveTerminalDialog {
                 });
             });
         };
+
+        for (int i = 0; i < sevLabels.length; i++) {
+            final int idx = i;
+            Button b = new Button(a);
+            b.setText(sevLabels[i]);
+            b.setAllCaps(false);
+            b.setTextSize(11);
+            b.setPadding(dp6, 0, dp6, 0);
+            b.setMinimumWidth(0);
+            b.setMinWidth(0);
+            b.setAlpha(i == 0 ? 1.0f : 0.6f);
+            b.setOnClickListener(v -> {
+                sevMode[0] = idx;
+                for (int j = 0; j < sevBtns.length; j++) {
+                    sevBtns[j].setAlpha(j == idx ? 1.0f : 0.6f);
+                }
+                refreshAsync.run();
+            });
+            sevBtns[i] = b;
+            chipRow.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+
+        Button btnCopy = new Button(a);
+        btnCopy.setText("Copy");
+        btnCopy.setAllCaps(false);
+        btnCopy.setTextSize(11);
+        btnCopy.setPadding(dp6, 0, dp6, 0);
+        btnCopy.setMinimumWidth(0);
+        btnCopy.setMinWidth(0);
+        btnCopy.setOnClickListener(v -> {
+            String txt = lastShown[0];
+            if (txt == null || txt.isEmpty()) {
+                android.widget.Toast.makeText(a, "Nothing to copy", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("ASoftware Live Log", txt));
+                android.widget.Toast.makeText(a, "Copied " + countLines(txt) + " lines", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        chipRow.addView(btnCopy, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(chipRow);
+        root.addView(tvMeta);
+        root.addView(scroll, slp);
 
         final Runnable[] pollTask = new Runnable[1];
         pollTask[0] = () -> {
@@ -322,7 +399,8 @@ final class LiveTerminalDialog {
         AlertDialog dialog = new AlertDialog.Builder(a)
                 .setTitle("iOS Live Terminal")
                 .setView(root)
-                .setNeutralButton("Refresh", null)
+                .setPositiveButton("Export HTML", null)
+                .setNeutralButton("Repair / Fresh", null)
                 .setNegativeButton("Close", null)
                 .create();
         dialog.setOnDismissListener(d2 -> {
@@ -331,28 +409,80 @@ final class LiveTerminalDialog {
             worker.shutdownNow();
         });
         dialog.show();
-        Button refreshBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        if (refreshBtn != null) {
-            refreshBtn.setOnClickListener(v -> {
-                lastLen[0] = -1L;
-                refreshAsync.run();
+        Button exportBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (exportBtn != null) {
+            exportBtn.setOnClickListener(v -> {
+                android.widget.Toast.makeText(a, "Exporting Diagnostic Dossier…", android.widget.Toast.LENGTH_SHORT).show();
+                worker.execute(() -> {
+                    try {
+                        LogHtmlExporter.ExportResult res = LogHtmlExporter.exportToDownloads(a);
+                        a.runOnUiThread(() -> {
+                            if (!a.isFinishing() && !a.isDestroyed()) {
+                                android.widget.Toast.makeText(a,
+                                        "Saved " + res.logCount + " logs to " + res.displayPath,
+                                        android.widget.Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    } catch (Exception e) {
+                        a.runOnUiThread(() -> {
+                            if (!a.isFinishing() && !a.isDestroyed()) {
+                                android.widget.Toast.makeText(a, "Export failed: " + e.getMessage(),
+                                        android.widget.Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
             });
+        }
+        Button repairBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (repairBtn != null) {
+            repairBtn.setOnClickListener(v -> worker.execute(() -> {
+                int fixed = AppLog.repairDamagedLogs(a);
+                lastLen[0] = -1L;
+                lastMod[0] = -1L;
+                a.runOnUiThread(() -> {
+                    if (!closed[0] && !a.isFinishing() && !a.isDestroyed()) {
+                        android.widget.Toast.makeText(a,
+                                fixed > 0 ? "Repaired " + fixed + " damaged log(s) — reloading…"
+                                        : "All logs healthy — refreshed",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                        refreshAsync.run();
+                    }
+                });
+            }));
         }
         refreshAsync.run();
         handler.postDelayed(pollTask[0], POLL_MS);
     }
 
     static String filterLines(String raw, String queryLower, String dateLower) {
+        return filterLines(raw, queryLower, dateLower, 0);
+    }
+
+    static String filterLines(String raw, String queryLower, String dateLower, int sevMode) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        if ((queryLower == null || queryLower.isEmpty()) && (dateLower == null || dateLower.isEmpty())) {
+        if ((queryLower == null || queryLower.isEmpty()) && (dateLower == null || dateLower.isEmpty()) && sevMode == 0) {
             return raw;
         }
         StringBuilder out = new StringBuilder();
         String[] lines = raw.split("\n");
         for (String line : lines) {
             String low = line.toLowerCase(Locale.ROOT);
+            if (sevMode == 1 && !(low.contains("panic") || low.contains("fatal") || low.contains("segv")
+                    || low.contains("abort") || low.contains("error") || low.contains("crash")
+                    || low.contains("exception") || low.contains("failed"))) {
+                continue;
+            }
+            if (sevMode == 2 && !(low.contains("warn") || low.contains("timeout") || low.contains("refused")
+                    || low.contains("dropped") || low.contains("damaged log") || low.contains("recovered log"))) {
+                continue;
+            }
+            if (sevMode == 3 && !(low.contains("kgsl") || low.contains("vk") || low.contains("turnip")
+                    || low.contains("reims") || low.contains("ioctl") || low.contains("gpu"))) {
+                continue;
+            }
             if (queryLower != null && !queryLower.isEmpty() && !low.contains(queryLower)) {
                 continue;
             }
@@ -400,7 +530,7 @@ final class LiveTerminalDialog {
                     s = s.substring(nl + 1);
                 }
             }
-            return s.replace("\r", "");
+            return RunLogs.sanitizeAndRecover(s.replace("\r", ""), len);
         } catch (Exception e) {
             return "(error reading " + f.getName() + ": " + e.getMessage() + ")";
         }
