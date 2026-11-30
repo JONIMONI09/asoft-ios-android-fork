@@ -130,6 +130,7 @@ final class RunLogs {
     /**
      * The last @maxBytes of @f in @cs, its first partial line dropped; a file that fits is all there. On a file
      * being written the reader can catch a half line at the end: the next Refresh has the rest.
+     * Automatically strips F2FS zero-filled (NUL) blocks left by hard reboots so surviving text is recovered.
      */
     static String tail(File f, int maxBytes, Charset cs) {
         try (RandomAccessFile in = new RandomAccessFile(f, "r")) {
@@ -139,10 +140,50 @@ final class RunLogs {
             in.readFully(b);
             String s = new String(b, cs);
             int nl = from > 0 ? s.indexOf('\n') : -1;
-            return nl >= 0 ? s.substring(nl + 1) : s;
+            String slice = nl >= 0 ? s.substring(nl + 1) : s;
+            return sanitizeAndRecover(slice, len);
         } catch (IOException e) {
             return "(" + f.getName() + " could not be read: " + e.getMessage() + ")";
         }
+    }
+
+    /**
+     * Recovers readable text from logs partially or wholly zero-filled (0x00 NUL bytes) by F2FS
+     * crash recovery after a hard kernel freeze / SoC watchdog reboot.
+     */
+    static String sanitizeAndRecover(String raw, long fileBytes) {
+        if (raw == null || raw.isEmpty()) {
+            return raw == null ? "" : raw;
+        }
+        int nulCount = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            if (raw.charAt(i) == '\0') {
+                nulCount++;
+            }
+        }
+        if (nulCount == 0) {
+            return raw;
+        }
+        StringBuilder clean = new StringBuilder(Math.max(0, raw.length() - nulCount));
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch == '\0') {
+                continue;
+            }
+            if (ch == '\n' || ch == '\r' || ch == '\t' || ch >= 0x20) {
+                clean.append(ch);
+            }
+        }
+        String recovered = clean.toString().trim();
+        if (recovered.isEmpty()) {
+            return "[Damaged log: " + size(Math.max(fileBytes, raw.length()))
+                    + " of zero-filled (NUL) bytes — F2FS rolled back unwritten blocks during a hard reboot.\n"
+                    + "Keep 'Safety: Keep & auto-archive crash/reboot logs' (and 'Crash-safe O_SYNC logging' during crash tests) "
+                    + "ON in Settings > iOS 26 GPU compatibility (#92) so future logs survive reboots.]";
+        }
+        return "[Recovered log: stripped " + size(nulCount)
+                + " of zero-filled (NUL) F2FS blocks from a hard reboot — showing surviving readable text below]\n\n"
+                + recovered;
     }
 
     static String size(long b) {
