@@ -247,5 +247,16 @@ public class CompatConfigTest {
         CompatConfig.enforceRequired(van, true);
         assertTrue(van.vanillaFallback);
         assertTrue(CompatConfig.envAdditions(true, false, van, nativeLib, links, run, null).isEmpty());
+
+        // keepCrashLogs safety setting defaults ON, stays ON in Issue #92 presets, forced OFF only when disableAllLogging=true
+        assertTrue(CompatConfig.Config.safeDefaults().keepCrashLogs);
+        assertTrue(r1.keepCrashLogs);
+        assertTrue(r2.keepCrashLogs);
+        assertTrue(r3.keepCrashLogs);
+        assertTrue(CompatConfig.describe(r2, true).contains("keepLogs=on"));
+        CompatConfig.Config noLogs = CompatConfig.Config.safeDefaults();
+        noLogs.disableAllLogging = true;
+        CompatConfig.enforceRequired(noLogs, true);
+        assertFalse(noLogs.keepCrashLogs);
     }
 }

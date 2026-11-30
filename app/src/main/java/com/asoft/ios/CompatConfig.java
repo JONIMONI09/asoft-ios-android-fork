@@ -30,6 +30,7 @@ final class CompatConfig {
     static final String KEY_TU_DEBUG_SAFE = "tu_debug_safe";
     static final String KEY_VERBOSE_ENGINE_LOGS = "verbose_engine_logs";
     static final String KEY_DISABLE_ALL_LOGGING = "disable_all_logging";
+    static final String KEY_KEEP_CRASH_LOGS = "keep_crash_logs";
     static final String KEY_DEV_UNLOCK_GUARDS = "dev_unlock_guards";
     static final String KEY_GPU_PROMPT_HANDLED = "gpu_prompt_handled";
 
@@ -59,10 +60,12 @@ final class CompatConfig {
         boolean tuDebugSafe = false;
         boolean verboseEngineLogs = false;
         boolean disableAllLogging = false;
+        /** Safety setting: F2FS dir fsync + automatic reboot log archiving on next app startup (default ON). */
+        boolean keepCrashLogs = true;
         /** Hidden Developer Mode: unlocks required #92 KGSL protections & Vanilla fallback for A/B testing. */
         boolean devUnlockGuards = false;
 
-        /** Stock defaults: everything off until opted in. */
+        /** Stock defaults: everything off until opted in (keepCrashLogs stays ON as a safety net). */
         static Config safeDefaults() {
             return new Config();
         }
@@ -72,6 +75,7 @@ final class CompatConfig {
             Config c = new Config();
             c.kgslTrace = true;
             c.syncLogging = true;
+            c.keepCrashLogs = true;
             return c;
         }
 
@@ -79,6 +83,7 @@ final class CompatConfig {
         static Config issue92TestRun1AllOff() {
             Config c = traceOnly();
             c.devUnlockGuards = true;
+            c.keepCrashLogs = true;
             return c;
         }
 
@@ -110,6 +115,7 @@ final class CompatConfig {
             c.featureGuard = true;
             c.submitThrottle = true;
             c.lazySurfacesOff = false;
+            c.keepCrashLogs = true;
             return c;
         }
 
@@ -133,6 +139,7 @@ final class CompatConfig {
             c.tuDebugSafe = tuDebugSafe;
             c.verboseEngineLogs = verboseEngineLogs;
             c.disableAllLogging = disableAllLogging;
+            c.keepCrashLogs = keepCrashLogs;
             c.devUnlockGuards = devUnlockGuards;
             return c;
         }
@@ -183,6 +190,7 @@ final class CompatConfig {
             cfg.kgslTrace = false;
             cfg.syncLogging = false;
             cfg.verboseEngineLogs = false;
+            cfg.keepCrashLogs = false;
         }
         return cfg;
     }
@@ -206,6 +214,7 @@ final class CompatConfig {
         cfg.tuDebugSafe = p.getBoolean(KEY_TU_DEBUG_SAFE, false);
         cfg.verboseEngineLogs = p.getBoolean(KEY_VERBOSE_ENGINE_LOGS, false);
         cfg.disableAllLogging = p.getBoolean(KEY_DISABLE_ALL_LOGGING, false);
+        cfg.keepCrashLogs = p.getBoolean(KEY_KEEP_CRASH_LOGS, true);
         cfg.devUnlockGuards = p.getBoolean(KEY_DEV_UNLOCK_GUARDS, false);
         Config safe = enforceRequired(cfg, isAffectedKgslGpu(c));
         liveDisableAllLogging = safe.disableAllLogging;
@@ -235,6 +244,7 @@ final class CompatConfig {
                 .putBoolean(KEY_TU_DEBUG_SAFE, safe.tuDebugSafe)
                 .putBoolean(KEY_VERBOSE_ENGINE_LOGS, safe.verboseEngineLogs)
                 .putBoolean(KEY_DISABLE_ALL_LOGGING, safe.disableAllLogging)
+                .putBoolean(KEY_KEEP_CRASH_LOGS, safe.keepCrashLogs)
                 .putBoolean(KEY_DEV_UNLOCK_GUARDS, safe.devUnlockGuards)
                 .commit();
     }
@@ -404,6 +414,7 @@ final class CompatConfig {
                 + ", tuDebug=" + (cfg.tuDebugSafe ? SAFE_TU_DEBUG : "off")
                 + ", verboseLog=" + b(cfg.verboseEngineLogs)
                 + ", disableAllLogs=" + b(cfg.disableAllLogging)
+                + ", keepLogs=" + b(cfg.keepCrashLogs)
                 + ", devUnlock=" + b(cfg.devUnlockGuards);
     }
 

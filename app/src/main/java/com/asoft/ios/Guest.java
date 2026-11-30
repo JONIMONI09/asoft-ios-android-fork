@@ -1665,6 +1665,7 @@ final class Guest {
         noticedPid = p;
         // the app saw it end: a death of the app's process from now on is not "while iOS was running"
         AppExit.end(appContext, AppExit.GUEST);
+        AppLog.disarmRebootWatch(appContext);
         CrashReport.Run r = run;
         if (endingByApp == p || r == null || r.pid != p || appContext == null) {
             return;
@@ -2598,6 +2599,9 @@ final class Guest {
             setDirty(c, os, true);
         } else {
             new File(run, "console.sock").delete();
+        }
+        if (compatCfg.keepCrashLogs && !compatCfg.disableAllLogging) {
+            AppLog.armRebootWatch(c, CompatConfig.describe(compatCfg, icdShimmed));
         }
         endingByApp = -1;
         noticedPid = -1;

@@ -265,24 +265,59 @@ static void close_trace_fd(int fd)
 #endif
 }
 
+static void fsync_parent_dir(const char *path)
+{
+    if (!path || !*path) {
+        return;
+    }
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path) {
+        return;
+    }
+    size_t dlen = (size_t)(slash - path);
+    char dirbuf[512];
+    if (dlen >= sizeof(dirbuf)) {
+        return;
+    }
+    memcpy(dirbuf, path, dlen);
+    dirbuf[dlen] = '\0';
+#ifndef ASOFT_SHIM_HOST_TEST
+    int dfd = shim_raw_open(dirbuf, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+#else
+    int dfd = open(dirbuf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#endif
+    if (dfd >= 0) {
+        (void)fsync(dfd);
+        close_trace_fd(dfd);
+    }
+}
+
+static int g_trace_dir_synced = 0;
+
 int asoft_trace_write(const char *path, const char *line, size_t max_bytes, int use_osync)
 {
     if (!path || !*path || !line) {
         return -1;
     }
     struct stat st;
-    if (max_bytes > 0 && stat(path, &st) == 0 && (size_t)st.st_size >= max_bytes) {
+    int existed = (stat(path, &st) == 0);
+    if (max_bytes > 0 && existed && (size_t)st.st_size >= max_bytes) {
         size_t plen = strlen(path);
         char *prev_path = malloc(plen + 6);
         if (prev_path) {
             snprintf(prev_path, plen + 6, "%s.prev", path);
             rename(path, prev_path);
             free(prev_path);
+            existed = 0;
         }
     }
     int fd = open_trace_fd(path, use_osync);
     if (fd < 0) {
         return -1;
+    }
+    if (use_osync && (!existed || !g_trace_dir_synced)) {
+        fsync_parent_dir(path);
+        g_trace_dir_synced = 1;
     }
     size_t len = strlen(line);
     size_t off = 0;
