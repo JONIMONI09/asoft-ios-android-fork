@@ -49,6 +49,17 @@ final class MemoryCleaner {
         prefs(c).edit().putBoolean(KEY, on).commit();
         if (on && Guest.running()) {
             start(c);
+        } else if (!on) {
+            stop();
+        }
+    }
+
+    /** Immediately stops the background memory-cleaner loop when disabled or when iOS stops. */
+    static synchronized void stop() {
+        Thread t = loop;
+        loop = null;
+        if (t != null) {
+            t.interrupt();
         }
     }
 

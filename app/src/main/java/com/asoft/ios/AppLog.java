@@ -224,16 +224,19 @@ final class AppLog {
     }
 
     private static volatile int flushGen = 0;
+    private static volatile Thread flushThread;
 
     /**
      * Lightweight 2-second background F2FS fsync flusher for serial.txt, qemu-stderr.txt, and kgsl-trace.txt.
      * Only calls fsync when a file's length/mtime actually changed, preventing 42 KB zero-filled NUL extents
      * on a sudden hard reboot with virtually zero runtime overhead.
      */
-    static void startPeriodicFlush(Context c, int qemuPid) {
-        if (c == null || qemuPid <= 0 || CompatConfig.liveDisableAllLogging) {
+    static synchronized void startPeriodicFlush(Context c, int qemuPid) {
+        if (c == null || qemuPid <= 0 || CompatConfig.liveDisableAllLogging || !CompatConfig.load(c).keepCrashLogs) {
+            stopPeriodicFlush();
             return;
         }
+        stopPeriodicFlush();
         final int myGen = ++flushGen;
         final Context app = c.getApplicationContext();
         final String[] names = {"serial.txt", "qemu-stderr.txt", CompatConfig.TRACE_FILE};
@@ -270,10 +273,16 @@ final class AppLog {
             }
         }, "f2fs-log-flush");
         t.setDaemon(true);
+        flushThread = t;
         t.start();
     }
 
-    static void stopPeriodicFlush() {
+    static synchronized void stopPeriodicFlush() {
         flushGen++;
+        Thread t = flushThread;
+        flushThread = null;
+        if (t != null) {
+            t.interrupt();
+        }
     }
 }

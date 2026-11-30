@@ -1667,6 +1667,7 @@ final class Guest {
         AppExit.end(appContext, AppExit.GUEST);
         AppLog.disarmRebootWatch(appContext);
         AppLog.stopPeriodicFlush();
+        MemoryCleaner.stop();
         CrashReport.Run r = run;
         if (endingByApp == p || r == null || r.pid != p || appContext == null) {
             return;

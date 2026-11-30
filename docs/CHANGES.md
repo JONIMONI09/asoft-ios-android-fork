@@ -156,7 +156,26 @@
     - Added global `CrashHandler` + isolated `:crash`-process `CrashOverlayActivity` that persists uncaught exceptions to `files/run/last-app-crash.txt` and displays a full stacktrace overlay with Copy and Restart buttons.
     - Fixed `LiveTerminalDialog`'s `app.txt` path (`files/run/app.txt` + `AppLog.dir`), exposed all app/QEMU/diagnostic/crash/setup logs on demand, added clear `[Disabled by setting]` messages when `qemu.log` or `kgsl-trace.txt` is turned off, and moved all I/O + filtering off the UI thread (zero work when closed or paused) to prevent ANRs.
     - Unlocked an optional **8 GB (`8192 MiB`)** iOS 26 RAM choice on devices with ≥ 14 GB physical RAM (with explicit warning dialog).
-
-
-
-
+12. **Save Manager Direct Load & Refresh + Master `Force disable ALL logging` (`MainActivity.java`, `CompatConfig.java`, `LiveTerminalDialog.java`, `AppLog.java`, `Guest.java`):**
+    - Added direct **`Load save`** and **`↻ Refresh`** actions to `MainActivity.askManageSaves()`.
+    - Moved **`Force disable ALL logging (zero logs & disables Terminal while iOS runs)`** exclusively into **Settings → iOS 26 GPU compatibility (#92)**: when enabled, all individual logging toggles (`kgslTrace`, `syncLogging`, `verboseEngineLogs`, `keepCrashLogs`) are greyed out/forced OFF, `LiveTerminalDialog` is blocked, and runtime log writes are skipped.
+    - Restored direct Wireless Debugging pairing flow in `MainActivity.startPairing()`.
+13. **Hidden 7-Tap Developer Mode for Issue #92 A/B Isolation (`CompatConfig.java`, `MainActivity.java`):**
+    - Tapping the title of `showCompat26Dialog()` 7 times unlocks Developer Mode (with explicit freeze/reboot warning) to override the mandatory `#92` guard lock on affected Adreno/KGSL GPUs.
+    - Adds 3 exact A/B test presets (`Run 1: 4 OFF`, `Run 2: FeatGuard`, `Run 3: Multi-VMA`), unlocks `Vanilla 0.1.7 fallback` with warning, and provides **`Re-lock required #92 guards & Exit Developer Mode`**.
+    - Hardware result on REDMAGIC Nova (`nubia NP03J`, SM8650 / Adreno 750): Run 2 (`Compat feature guard` only) still froze and rebooted the tablet, narrowing the primary Issue #92 suspect to `Multi-VMA host-import bounce` (Run 3).
+14. **F2FS Hard-Reboot Log Survival & Auto-Archiving (`kgsl_shim.c`, `render.c`, `CompatConfig.java`, `AppLog.java`, `RunLogs.java`, `AsoftApp.java`, `MainActivity.java`):**
+    - Added parent-directory `fsync()` in `kgsl_shim.c` and `render.c` so newly created `kgsl-trace.txt` and `qemu-stderr.txt` directory entries survive sudden kernel watchdog reboots on F2FS.
+    - Added **`Safety: Keep & auto-archive crash/reboot logs (F2FS dir fsync)`** (`keepCrashLogs`, ON by default) in `CompatConfig` and `AppLog.archiveRebootLogsIfDirty()` in `AsoftApp.onCreate()`, archiving surviving logs into `files/log/reboot-<timestamp>/` and surfacing them in `LogsActivity`.
+15. **Stop-Only APK Download Notification, Auto-Open Crash Report & Top-Bar Settings Hub (`ApkUpdater.java`, `MainActivity.java`, `Settings`):**
+    - Added an ongoing Android progress notification with a **Stop-only** action (no Resume) for in-app APK downloads in `ApkUpdater.java`.
+    - Added **`Auto-open crash report issue`** (`MainActivity.maybeAutoOpenLastCrashIssue()`) targeting `JONIMONI09/asoft-ios-android-fork` when the previous session ended with a recorded crash.
+    - Consolidated the bottom Settings rows (Free memory, Updates, Compat #92, Auto-open crash report, Logs, etc.) into a clean top-bar **`⚙ Settings`** hub dialog (`showSettingsHubDialog()`).
+16. **F2FS Zero-Filled Log Recovery, 2-Second Background Flusher & Offline HTML `Diagnostic Dossier` (`RunLogs.java`, `AppLog.java`, `Guest.java`, `LogHtmlExporter.java`, `LogsActivity.java`, `LogHtmlExporterTest.java`):**
+    - Fixed the `42 KB` blank-log bug caused by F2FS crash recovery zero-filling (`0x00`) unflushed blocks after a hard reboot: `RunLogs.sanitizeAndRecover()` strips NUL blocks, recovers surviving text lines with a `[Recovered log: ...]` header, or prints a clear `[Damaged log: ... F2FS ...]` diagnosis for 100%-zeroed files.
+    - Added a lightweight 2-second background `fsync()` flusher (`AppLog.startPeriodicFlush` / `stopPeriodicFlush`) for `serial.txt`, `qemu-stderr.txt`, and `kgsl-trace.txt` (only syncs when size/mtime changed).
+    - Added **`Diagnostic Dossier (HTML)`** at the top of `LogsActivity`: merges all scrubbed/recovered logs into a single self-contained, offline, responsive English HTML report styled after ASoftware's native dark UI (`#000000` / `#111113` / `#19191c` / `#26262a` / `#6cb2ff`), with pure-SVG severity & clickable timeline charts, individual/combined log switcher, symbol/regex/time search, and direct save to `Downloads/ASoftware-Dossier-<yyyyMMdd-HHmmss>.html` via `MediaStore.Downloads` (plus **Open in Browser** & **Share**).
+17. **Immediate Shutdown of Disabled Background Threads & Services (`MemoryCleaner.java`, `AppLog.java`, `FreezeWatchdog.java`, `CompatConfig.java`, `Guest.java`):**
+    - Added `MemoryCleaner.stop()` to interrupt and terminate the `free-memory` background loop immediately when **"Free memory while iOS runs"** is turned OFF or when QEMU exits (`Guest.noticeEnd()`), instead of waiting up to 90 seconds.
+    - Stored `flushThread` in `AppLog` so `stopPeriodicFlush()` interrupts `f2fs-log-flush` immediately, and gated `startPeriodicFlush()` on `keepCrashLogs && !liveDisableAllLogging`.
+    - Added `FreezeWatchdog.stop()` and wired `CompatConfig.save()` to immediately stop both `AppLog` periodic flushing and `FreezeWatchdog` (`ui-watchdog`) when **`Force disable ALL logging`** is enabled (and cleanly re-install `FreezeWatchdog` when logging is re-enabled).
