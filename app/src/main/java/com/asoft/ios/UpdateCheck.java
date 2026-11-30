@@ -41,9 +41,12 @@ final class UpdateCheck {
     // the list, not /releases/latest: the notice's color is the highest level among every release
     // this app has not got yet, so someone two releases behind still sees a critical one in between
     private static final String API = "https://api.github.com/repos/alpersamur3/asoft-ios-android/releases?per_page=10";
-    private static final long EVERY_MS = 6 * 3600_000L;
+    private static final long EVERY_MS = 15 * 60_000L;
+    private static final long BG_MIN_GAP_MS = 60_000L;
     // a dismissed critical notice comes back after this long: it is about something that hurts
     private static final long CRITICAL_AGAIN_MS = 24 * 3600_000L;
+    private static final String AVAIL_CHANNEL = "apk_update_avail";
+    private static final int AVAIL_NOTE_ID = 43;
     private static final int MAX_BODY = 1 << 20;
     private static final int MAX_TEXT = 300;
     private static final Pattern VERSION = Pattern.compile("(\\d{1,8})\\.(\\d{1,8})(?:\\.(\\d{1,8}))?(?:\\.(\\d{1,8}))?");
@@ -83,6 +86,9 @@ final class UpdateCheck {
     static void setEnabled(Context c, boolean on) {
         prefs(c).edit().putBoolean("check", on).commit();
         lastAsked = 0;
+        if (!on) {
+            clearUpdateNotification(c);
+        }
     }
 
     static boolean useForkChannel(Context c) {
@@ -94,9 +100,36 @@ final class UpdateCheck {
     }
 
     static void setUseForkChannel(Context c, boolean fork) {
-        prefs(c).edit().putBoolean("fork_channel", fork).commit();
+        prefs(c).edit().putBoolean("fork_channel", fork)
+                .remove("cached_tag").remove("cached_text").remove("cached_level").remove("notified_tag")
+                .commit();
         latest = null;
         lastAsked = 0;
+        clearUpdateNotification(c);
+    }
+
+    private static void saveCachedNotice(Context c, Notice n) {
+        SharedPreferences.Editor ed = prefs(c).edit()
+                .putLong("last_checked_at", System.currentTimeMillis());
+        if (n == null) {
+            ed.remove("cached_tag").remove("cached_text").remove("cached_level");
+        } else {
+            ed.putString("cached_tag", n.tag)
+                    .putString("cached_text", n.text == null ? "" : n.text)
+                    .putInt("cached_level", n.level);
+        }
+        ed.commit();
+    }
+
+    private static Notice loadCachedNotice(Context c) {
+        SharedPreferences p = prefs(c);
+        String tag = p.getString("cached_tag", null);
+        if (tag == null || tag.isEmpty()) {
+            return null;
+        }
+        String text = p.getString("cached_text", "");
+        int level = p.getInt("cached_level", NORMAL);
+        return new Notice(tag, text.isEmpty() ? null : text, level);
     }
 
     static String releasePage(Context c) {
@@ -173,10 +206,17 @@ final class UpdateCheck {
         return ab > bb;
     }
 
-    /** What the home screen should announce now, or null. */
+    /** What the home screen should announce now, or null (restores saved state immediately on app entry). */
     static Notice toShow(Context c) {
+        if (!enabled(c)) {
+            return null;
+        }
         Notice n = latest;
-        if (!enabled(c) || n == null || !newer(n.tag, version(c))) {
+        if (n == null) {
+            n = loadCachedNotice(c);
+            latest = n;
+        }
+        if (n == null || !newer(n.tag, version(c))) {
             return null;
         }
         SharedPreferences p = prefs(c);
@@ -194,12 +234,85 @@ final class UpdateCheck {
 
     static void dismiss(Context c, String tag) {
         prefs(c).edit().putString("dismissed", tag).putLong("dismissedAt", System.currentTimeMillis()).commit();
+        clearUpdateNotification(c);
     }
 
-    /** Forces a fresh update check every time the app is opened, regardless of the 6-hour throttle. */
+    /** Posts a status-bar notification with a "Download now" button once per new release tag. */
+    static void postUpdateNotification(Context c, Notice n) {
+        if (c == null || n == null || !enabled(c) || !newer(n.tag, version(c))) {
+            return;
+        }
+        SharedPreferences p = prefs(c);
+        if (n.tag.equals(p.getString("notified_tag", ""))) {
+            return;
+        }
+        p.edit().putString("notified_tag", n.tag).commit();
+        Quiet.run(c, "update available notification", () -> {
+            android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
+            if (nm == null) {
+                return;
+            }
+            nm.createNotificationChannel(new android.app.NotificationChannel(
+                    AVAIL_CHANNEL, "App update available", android.app.NotificationManager.IMPORTANCE_DEFAULT));
+            android.content.Intent openIntent = new android.content.Intent(c, MainActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            android.app.PendingIntent openPi = android.app.PendingIntent.getActivity(
+                    c, 430, openIntent,
+                    android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            android.content.Intent dlIntent = new android.content.Intent(c, MainActivity.class)
+                    .putExtra(MainActivity.EXTRA_DOWNLOAD_UPDATE, true)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            android.app.PendingIntent dlPi = android.app.PendingIntent.getActivity(
+                    c, 431, dlIntent,
+                    android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            String body = n.text != null && !n.text.isEmpty()
+                    ? n.text
+                    : "New version " + n.tag + " is available (installed: " + version(c) + ").";
+            android.app.Notification.Builder b = new android.app.Notification.Builder(c, AVAIL_CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("ASoftware " + n.tag + " is available")
+                    .setContentText(body)
+                    .setStyle(new android.app.Notification.BigTextStyle().bigText(body))
+                    .setContentIntent(openPi)
+                    .setAutoCancel(true)
+                    .addAction(new android.app.Notification.Action.Builder(null, "Download now", dlPi).build());
+            nm.notify(AVAIL_NOTE_ID, b.build());
+        });
+    }
+
+    static void clearUpdateNotification(Context c) {
+        if (c == null) {
+            return;
+        }
+        Quiet.run(c, "clear update available notification", () -> {
+            android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
+            if (nm != null) {
+                nm.cancel(AVAIL_NOTE_ID);
+            }
+        });
+    }
+
+    /** Forces a fresh update check every time the app is entered. */
     static void checkOnStart(Activity a, Runnable done) {
         lastAsked = 0;
         check(a, done);
+    }
+
+    /** Periodic check while the app stays open (every 15 minutes). */
+    static void checkPeriodic(Activity a, Runnable done) {
+        check(a, done);
+    }
+
+    /** Background check when leaving the app (throttled to 60 s so rapid switches don't spam GitHub). */
+    static void checkInBackground(Context c) {
+        if (c == null) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (!enabled(c) || checking || (lastAsked != 0 && now - lastAsked < BG_MIN_GAP_MS)) {
+            return;
+        }
+        runCheck(c.getApplicationContext(), null, null, null);
     }
 
     /** Asks GitHub in the background when it is time to, then runs @done on the screen's thread. */
@@ -208,31 +321,39 @@ final class UpdateCheck {
         if (!enabled(a) || checking || (lastAsked != 0 && now - lastAsked < EVERY_MS)) {
             return;
         }
-        checking = true;
-        lastAsked = now;
-        Context c = a.getApplicationContext();
-        String version = version(a);
-        boolean forkChannel = useForkChannel(a);
-        // read here, not on the thread: a debug build's stand-in for the newest release's notes
         String testBody = testFile(a, "update-test-notice");
+        runCheck(a.getApplicationContext(), a, done, testBody);
+    }
+
+    private static void runCheck(Context c, Activity a, Runnable done, String testBody) {
+        checking = true;
+        lastAsked = SystemClock.elapsedRealtime();
+        String version = version(c);
+        boolean forkChannel = useForkChannel(c);
         Thread t = new Thread(() -> {
             boolean ok = true;
             try {
                 Notice n = fetch(version, testBody, forkChannel);
                 latest = n;
+                saveCachedNotice(c, n);
+                if (n != null && toShow(c) != null) {
+                    postUpdateNotification(c, n);
+                } else if (n == null) {
+                    clearUpdateNotification(c);
+                }
                 AppLog.note(c, n == null ? "update check (" + (forkChannel ? "fork" : "upstream") + "): nothing newer than " + version
                         : "update check (" + (forkChannel ? "fork" : "upstream") + "): " + n.tag + " (level " + n.level
                         + (n.text != null ? ", with a text" : "") + "), this app " + version);
             } catch (Exception e) {
                 AppLog.note(c, "update check failed: " + e);
                 ok = false;
-                lastAsked = 0;      // retry on next app open instead of silencing for 6 hours
+                lastAsked = 0;      // retry on next app open instead of silencing
             } finally {
                 checking = false;
             }
             // the project's list of tested phones rides on this check: its schedule, its switch (WorksReport.fetchList: once a day)
             WorksReport.fetchList(c, version);
-            if (!ok) {
+            if (!ok || a == null || done == null) {
                 return;
             }
             a.runOnUiThread(() -> {

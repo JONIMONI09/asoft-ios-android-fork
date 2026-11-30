@@ -197,6 +197,11 @@
 21. **Cleaner 3-Dot OS Menu & Organized `iOS 26 GPU compatibility (#92)` Dialog (`MainActivity.java`):**
     - **3-Dot (`⋯`) OS Menu:** Removed duplicate `Install an .ipa…` (already directly under `Start`) and redundant `Boot, not from the save` (already inside `Manage saves…`), shortened `Manage saves…`, and grouped destructive actions under **`Reset or remove…`** (clean 2-option chooser separating Factory Reset from full Removal — shrinking the popup from 8 crowded rows to 5 crisp rows).
     - **`iOS 26 GPU compatibility (#92)` Dialog:** Replaced the long flat 15-checkbox wall with clear sections (**Logging & safety**, green status card in normal mode, **Core #92 A/B switches** in Developer Mode, and a collapsible **`▸ Advanced & diagnostic options`** section), upgraded Developer Mode A/B preset & re-lock buttons to sleek rounded ASoftware dark pills, and added a crisp hairline divider above the bottom action bar to fix mid-checkbox clipping.
+22. **Reliable Auto-Update Persistence, Entry/Periodic/Exit Checks & "Download now" Status-Bar Notification (`UpdateCheck.java`, `MainActivity.java`):**
+    - **Persistent Update State:** `UpdateCheck` now persists the latest detected release (`cached_tag`, `cached_text`, `cached_level`) in `SharedPreferences` so `toShow()` immediately restores known updates on app reopen before the network call completes.
+    - **Entry, Periodic & Exit Checks:** Checks immediately on app entry (`onStart`), periodically every 15 minutes while open (`follow` → `UpdateCheck.checkPeriodic`), and in the background when leaving the app (`onStop` → `UpdateCheck.checkInBackground`, 60-second anti-burst guard).
+    - **Status-Bar Notification with `Download now`:** Posts a single-per-version Android notification (`apk_update_avail`, ID 43) whenever a newer release is found; tapping **`Download now`** (or `Get it` in the banner) clears the notification and launches `MainActivity.startVerifiedApkUpdate()` directly.
+
 
 
 

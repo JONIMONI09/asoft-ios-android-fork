@@ -41,6 +41,7 @@ import java.util.List;
 public class MainActivity extends Activity {
     /** The crash notification's extra (CrashReport): the record's id, whose report this screen opens. */
     static final String EXTRA_CRASH = "crash";
+    static final String EXTRA_DOWNLOAD_UPDATE = "download_update";
 
     private static final int BG = Color.BLACK, LINE = 0xff26262a, TEXT = 0xfff5f5f7, DIM = 0xff8e8e93, FAINT = 0xff636366,
             LINK = 0xff6cb2ff, RED = 0xffff5a50, GREEN = 0xff32d74b, ORANGE = 0xffff9f0a;
@@ -127,6 +128,8 @@ public class MainActivity extends Activity {
             boolean guestUp = Guest.running();
             if (wasGuestRunning && !guestUp) {
                 UpdateCheck.checkOnStart(MainActivity.this, MainActivity.this::showUpdate);
+            } else {
+                UpdateCheck.checkPeriodic(MainActivity.this, MainActivity.this::showUpdate);
             }
             wasGuestRunning = guestUp;
             // (a crash record comes a moment after QEMU's end, from its own thread: its notice counts as a change)
@@ -452,13 +455,25 @@ public class MainActivity extends Activity {
         if (saved == null) {
             showCrashOf(getIntent());
             maybeAutoOpenLastCrashIssue();
-            ApkUpdater.ReleaseAsset unfinished = ApkUpdater.loadPendingDownload(this);
-            if (unfinished != null) {
-                promptUnfinishedUpdate(unfinished);
+            if (!maybeDownloadUpdateFromIntent(getIntent())) {
+                ApkUpdater.ReleaseAsset unfinished = ApkUpdater.loadPendingDownload(this);
+                if (unfinished != null) {
+                    promptUnfinishedUpdate(unfinished);
+                }
             }
         }
         // Always clear any leftover update APK / .part files on fresh launch so the update folder starts clean
         new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-clean").start();
+    }
+
+    private boolean maybeDownloadUpdateFromIntent(Intent i) {
+        if (i == null || !i.getBooleanExtra(EXTRA_DOWNLOAD_UPDATE, false)) {
+            return false;
+        }
+        i.removeExtra(EXTRA_DOWNLOAD_UPDATE);
+        UpdateCheck.clearUpdateNotification(this);
+        box.post(this::startVerifiedApkUpdate);
+        return true;
     }
 
     private void promptUnfinishedUpdate(ApkUpdater.ReleaseAsset asset) {
@@ -517,16 +532,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        // Check once every time the app is opened (cold launch or returning from background/launcher)
+        showUpdate();
+        // Check immediately every time the app is entered (cold launch or returning from background)
         UpdateCheck.checkOnStart(this, this::showUpdate);
     }
 
-    /** Opened again from the crash notification (CLEAR_TOP | SINGLE_TOP): its report. */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Check in the background when leaving the app so a newly published build notifies via status bar
+        UpdateCheck.checkInBackground(getApplicationContext());
+    }
+
+    /** Opened again from the crash or update notification (CLEAR_TOP | SINGLE_TOP). */
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         setIntent(i);
         showCrashOf(i);
+        maybeDownloadUpdateFromIntent(i);
     }
 
     /** The report of the crash notification @i came from (its record, else the newest). */
@@ -743,6 +767,7 @@ public class MainActivity extends Activity {
     }
 
     private void startVerifiedApkUpdate() {
+        UpdateCheck.clearUpdateNotification(this);
         if (SetupService.busy() || Guest.running()) {
             new AlertDialog.Builder(this)
                     .setTitle("Update paused")
