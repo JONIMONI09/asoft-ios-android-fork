@@ -64,6 +64,12 @@ final class WatchCase extends ViewGroup {
 
     // -- layout: the case in the middle, the screen inside it, the crown's column on the right
 
+    private static final int[] BAND_COLORS = {0xff2b4a6e, 0xff3d6694, 0xff2b4a6e};
+    private static final int[] CASE_COLORS = {0xff4b4b52, 0xff2a2a2f, 0xff1b1b1f};
+    private static final int[] CROWN_COLORS = {0xff303036, 0xff7c7c84, 0xff9a9aa2, 0xff6c6c74, 0xff2a2a30};
+    private static final int[] SIDE_COLORS = {0xff3a3a40, 0xff8a8a92, 0xff4a4a50};
+    private LinearGradient bandShader, caseShader, crownShader, sideShader;
+
     @Override
     protected void onMeasure(int ws, int hs) {
         int w = MeasureSpec.getSize(ws), h = MeasureSpec.getSize(hs);
@@ -94,6 +100,19 @@ final class WatchCase extends ViewGroup {
     }
 
     @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (caseRect.width() <= 0 || caseRect.height() <= 0) {
+            return;
+        }
+        float bandW = caseRect.width() * 0.56f, bx = caseRect.centerX() - bandW / 2;
+        bandShader = new LinearGradient(bx, 0, bx + bandW, 0, BAND_COLORS, null, Shader.TileMode.CLAMP);
+        caseShader = new LinearGradient(0, caseRect.top, 0, caseRect.bottom, CASE_COLORS, null, Shader.TileMode.CLAMP);
+        crownShader = new LinearGradient(0, crownRect.top, 0, crownRect.bottom, CROWN_COLORS, null, Shader.TileMode.CLAMP);
+        sideShader = new LinearGradient(sideRect.left, 0, sideRect.right, 0, SIDE_COLORS, null, Shader.TileMode.CLAMP);
+    }
+
+    @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int sl = Math.round(screenRect.left), st = Math.round(screenRect.top);
         for (int i = 0; i < getChildCount(); i++) {
@@ -109,7 +128,7 @@ final class WatchCase extends ViewGroup {
         float w = getWidth(), h = getHeight();
         // the band: a sport band in storm blue, wider than half the case, under the case's ends
         float bandW = caseRect.width() * 0.56f, bx = caseRect.centerX() - bandW / 2;
-        fill.setShader(new LinearGradient(bx, 0, bx + bandW, 0, new int[] {0xff2b4a6e, 0xff3d6694, 0xff2b4a6e}, null, Shader.TileMode.CLAMP));
+        fill.setShader(bandShader);
         rc.set(bx, -dp(40), bx + bandW, caseRect.top + dp(36));
         cv.drawRoundRect(rc, dp(28), dp(28), fill);
         rc.set(bx, caseRect.bottom - dp(36), bx + bandW, h + dp(40));
@@ -133,7 +152,7 @@ final class WatchCase extends ViewGroup {
         drawSide(cv);
 
         // the case: midnight aluminium, a lighter rim at the top
-        fill.setShader(new LinearGradient(0, caseRect.top, 0, caseRect.bottom, new int[] {0xff4b4b52, 0xff2a2a2f, 0xff1b1b1f}, null, Shader.TileMode.CLAMP));
+        fill.setShader(caseShader);
         cv.drawRoundRect(caseRect, caseRadius, caseRadius, fill);
         fill.setShader(null);
         line.setStyle(Paint.Style.STROKE);
@@ -152,7 +171,7 @@ final class WatchCase extends ViewGroup {
     /** The Digital Crown seen from the front: a knurled cylinder on its side, its ridges turning with the finger. */
     private void drawCrown(Canvas cv) {
         RectF r = crownRect;
-        fill.setShader(new LinearGradient(0, r.top, 0, r.bottom, new int[] {0xff303036, 0xff7c7c84, 0xff9a9aa2, 0xff6c6c74, 0xff2a2a30}, null, Shader.TileMode.CLAMP));
+        fill.setShader(crownShader);
         cv.drawRoundRect(r, dp(7), dp(7), fill);
         fill.setShader(null);
         // the knurling: lines across the crown, moving with the turn, fainter towards the top and the bottom
@@ -179,7 +198,7 @@ final class WatchCase extends ViewGroup {
 
     private void drawSide(Canvas cv) {
         RectF r = sideRect;
-        fill.setShader(new LinearGradient(r.left, 0, r.right, 0, new int[] {0xff3a3a40, 0xff8a8a92, 0xff4a4a50}, null, Shader.TileMode.CLAMP));
+        fill.setShader(sideShader);
         cv.drawRoundRect(r, dp(5), dp(5), fill);
         fill.setShader(null);
         line.setStyle(Paint.Style.STROKE);

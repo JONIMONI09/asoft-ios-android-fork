@@ -38,6 +38,18 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
     private int fbPid = -1;             // the QEMU whose framebuffer is mapped
     private long lastTry;
     private long lastFramePostNs;
+    private long lastAliveCheck;
+    private boolean cachedRunning;
+    private final java.util.concurrent.atomic.AtomicBoolean frameInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean ledsInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile int framePid, frameW, frameH;
+    private final Runnable frameTask = () -> {
+        try {
+            RunStats.frame(framePid, Render.frame(frameW, frameH));
+        } finally {
+            frameInFlight.set(false);
+        }
+    };
     private Button restart;
     /** Under restart when stopped: boot without save, delete all saves, or factory reset (keep OS). */
     private Button recovery;
@@ -74,7 +86,7 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
      */
     private final CoverWake coverWake = new CoverWake();
     private long ledsRead;
-    private boolean displayOff, displayWasOff, coverArmed;
+    private volatile boolean displayOff, displayWasOff, coverArmed;
     private long savingSince, savingShown = -1;
     /** The phone's own screen went off (iOS was locked with it, or slept already): wake iOS when the user is back. */
     private boolean lockedByPhone;
@@ -1095,7 +1107,21 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
         }
     }
 
-    /** The guest's display power from QEMU's LED byte (Guest.ledsFile); at most every 100 ms. */
+    /** Queues a non-blocking LED byte read on the render thread so the UI thread never blocks on flash I/O. */
+    private void readLedsAsync() {
+        if (!ledsInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        render.post(() -> {
+            try {
+                readLeds();
+            } finally {
+                ledsInFlight.set(false);
+            }
+        });
+    }
+
+    /** The guest's display power from QEMU's LED byte (Guest.ledsFile); called on the render thread. */
     private void readLeds() {
         int pid = Guest.pid(this);
         if (pid != ledsPid) {
@@ -1147,12 +1173,15 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
         }
         if (lockedByPhone) {
             lockedByPhone = false;
-            readLeds();
-            // back from the phone's lock screen: wake iOS too (it locked with the phone: display off, or AOD)
-            if (Guest.running() && (displayOff || Guest.aod26)) {
-                Guest.aod26 = false;
-                wake();
-            }
+            render.post(() -> {
+                readLeds();
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && Guest.running() && (displayOff || Guest.aod26)) {
+                        Guest.aod26 = false;
+                        wake();
+                    }
+                });
+            });
         }
         immersive();
         String log = Guest.ios26Running() ? Guest.overrides26().get("touchlog") : null;
@@ -1237,7 +1266,17 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
                     (android.window.OnBackInvokedCallback) backCallback);
         }
         unregisterReceiver(phoneScreenOff);
-        render.post(Render::detach);
+        render.post(() -> {
+            if (leds != null) {
+                try {
+                    leds.close();
+                } catch (java.io.IOException ignored) {
+                    // closing on teardown
+                }
+                leds = null;
+            }
+            Render.detach();
+        });
         renderThread.quitSafely();
         super.onDestroy();
     }
@@ -1261,12 +1300,19 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
     public void doFrame(long frameTimeNanos) {
         Choreographer.getInstance().postFrameCallback(this);
         long now = System.currentTimeMillis();
-        if (closing && !Guest.running()) {
+        int pid = Guest.pid(this);
+        boolean running;
+        if (closing || pid <= 0 || now - lastAliveCheck >= 100) {
+            lastAliveCheck = now;
+            cachedRunning = Guest.running();
+        }
+        running = cachedRunning;
+        if (closing && !running) {
             finishAndRemoveTask();
             return;
         }
         // saving takes ~25 s with iOS paused: the whole screen says so, or it looks hung
-        if (Guest.saving() || closing && Guest.running()) {
+        if (Guest.saving() || closing && running) {
             long s = savingSince == 0 ? 0 : (now - savingSince) / 1000;
             if (savingSince == 0 || s != savingShown) {
                 if (savingSince == 0) {
@@ -1286,8 +1332,8 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
         }
         if (now - ledsRead >= 100) {
             ledsRead = now;
-            readLeds();
-            boolean show = displayOff && coverArmed && Guest.running();
+            readLedsAsync();
+            boolean show = displayOff && coverArmed && running;
             if (show != (cover.getVisibility() == View.VISIBLE)) {
                 cover.setVisibility(show ? View.VISIBLE : View.GONE);
             }
@@ -1310,7 +1356,7 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
                 Guest.aod26 = false;        // the side button in AOD turns the display off
             }
         }
-        if (Qmp.noSpace && Guest.running()) {
+        if (Qmp.noSpace && running) {
             // a disk write found the phone's storage full and QEMU paused the guest (it froze with no word before)
             if (now - lastTry > 1000) {
                 lastTry = now;
@@ -1331,11 +1377,11 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
             restart.setVisibility(View.GONE);
             recovery.setVisibility(View.GONE);
             report.setVisibility(View.GONE);
-        } else if (!closing && status.getText().length() > 0 && fbPid == Guest.pid(this)
+        } else if (!closing && status.getText().length() > 0 && fbPid == pid
                 && ("running".equals(Guest.state) || "booting".equals(Guest.state))) {
             status.setText("");
         }
-        if (!Guest.running() && !"switching".equals(Guest.state) && !"preparing".equals(Guest.state)) {
+        if (!running && !"switching".equals(Guest.state) && !"preparing".equals(Guest.state)) {
             if (now - lastTry > 1000) {
                 lastTry = now;
                 String name = Guest.osName(Guest.os(this));
@@ -1385,7 +1431,6 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
             }
             return;
         }
-        int pid = Guest.pid(this);
         if (fbPid != pid && now - lastTry > 1000) {
             lastTry = now;
             String err = Guest.openScreen(pid);
@@ -1398,11 +1443,13 @@ public class ScreenActivity extends Activity implements SurfaceHolder.Callback, 
         if (fbPid == pid && attached && surfW > 0 && surfH > 0) {
             int cap = PerfConfig.liveFrameCapFps;
             long minIntervalNs = cap > 0 ? (1_000_000_000L / cap) : 0L;
-            if (minIntervalNs == 0L || frameTimeNanos - lastFramePostNs >= minIntervalNs) {
+            if ((minIntervalNs == 0L || frameTimeNanos - lastFramePostNs >= minIntervalNs)
+                    && frameInFlight.compareAndSet(false, true)) {
                 lastFramePostNs = frameTimeNanos;
-                int w = surfW, h = surfH;
-                final int p = pid;
-                render.post(() -> RunStats.frame(p, Render.frame(w, h)));
+                framePid = pid;
+                frameW = surfW;
+                frameH = surfH;
+                render.post(frameTask);
                 if ("running".equals(Guest.state) || "booting".equals(Guest.state)) {
                     keepThumb(false);       // (a boot's black screen is not kept)
                 }

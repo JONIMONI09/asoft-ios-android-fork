@@ -128,13 +128,6 @@ final class Qmp {
                 + line.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}}", timeoutMs);
     }
 
-    private static String abs(float x, float y) {
-        int ax = Math.max(0, Math.min(32767, Math.round(x * 32767)));
-        int ay = Math.max(0, Math.min(32767, Math.round(y * 32767)));
-        return "{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":" + ax + "}},"
-                + "{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":" + ay + "}}";
-    }
-
     // -- the finger: its own thread with one command in flight. A move not yet sent gives way to the
     // newest one (QEMU's tablet keeps only the newest position until the guest reads it anyway), a
     // down or an up is never merged or dropped, and everything goes in the order it came. Without the
@@ -148,13 +141,30 @@ final class Qmp {
     // it is dropped: the edge carries the newest position.
     // Defaults (16 ms / 66 ms) now live in PerfConfig.liveTouchMinGapMs / liveTouchMaxGapMs.
 
+    private static String touchJson(int ax, int ay, Boolean button) {
+        StringBuilder sb = new StringBuilder(160);
+        sb.append("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":")
+                .append(ax)
+                .append("}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":")
+                .append(ay)
+                .append("}}");
+        if (button != null) {
+            sb.append(",{\"type\":\"btn\",\"data\":{\"down\":").append(button).append(",\"button\":\"left\"}}");
+        }
+        sb.append("]}}");
+        return sb.toString();
+    }
+
     private static final class Touch {
         final boolean move;
-        String json;
+        int ax, ay;
+        final Boolean button;
 
-        Touch(boolean move, String json) {
-            this.move = move;
-            this.json = json;
+        Touch(int ax, int ay, Boolean button) {
+            this.move = (button == null);
+            this.ax = ax;
+            this.ay = ay;
+            this.button = button;
         }
     }
 
@@ -162,17 +172,15 @@ final class Qmp {
 
     /** Touch at x, y in 0..1 of the guest screen; down/up with button = true/false, null = move only. */
     void touch(float x, float y, Boolean button) {
-        String ev = abs(x, y);
-        if (button != null) {
-            ev += ",{\"type\":\"btn\",\"data\":{\"down\":" + button + ",\"button\":\"left\"}}";
-        }
-        String json = "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[" + ev + "]}}";
+        int ax = Math.max(0, Math.min(32767, Math.round(x * 32767)));
+        int ay = Math.max(0, Math.min(32767, Math.round(y * 32767)));
         synchronized (touches) {
             Touch last = touches.peekLast();
             if (button == null && last != null && last.move) {
-                last.json = json;
+                last.ax = ax;
+                last.ay = ay;
             } else {
-                touches.addLast(new Touch(button == null, json));
+                touches.addLast(new Touch(ax, ay, button));
             }
             touches.notifyAll();
         }
@@ -181,16 +189,16 @@ final class Qmp {
     private void fingerLoop() {
         long lastMove = 0, framesAtMove = -1;
         while (!closed) {
-            String json = null;
+            Touch next = null;
             synchronized (touches) {
-                while (json == null) {
+                while (next == null) {
                     if (closed) {
                         return;
                     }
                     Touch head = touches.peekFirst();
                     long wait = 0;
                     if (head != null && !head.move) {
-                        json = touches.pollFirst().json;
+                        next = touches.pollFirst();
                     } else if (head != null && touches.size() > 1) {
                         touches.pollFirst();            // an edge behind it has a newer position
                         continue;
@@ -200,14 +208,14 @@ final class Qmp {
                         long minGap = PerfConfig.liveTouchMinGapMs;
                         long maxGap = PerfConfig.liveTouchMaxGapMs;
                         if (since >= maxGap || since >= minGap && Render.uploads() != framesAtMove) {
-                            json = touches.pollFirst().json;
+                            next = touches.pollFirst();
                             lastMove = now;
                             framesAtMove = Render.uploads();
                         } else {
                             wait = Math.max(1, Math.min(4, maxGap - since));
                         }
                     }
-                    if (json == null) {
+                    if (next == null) {
                         try {
                             touches.wait(wait);         // 0: until a touch comes
                         } catch (InterruptedException e) {
@@ -216,6 +224,7 @@ final class Qmp {
                     }
                 }
             }
+            String json = touchJson(next.ax, next.ay, next.button);
             CompletableFuture<String> f = new CompletableFuture<>();
             if (!writeCounted(f, json)) {
                 return;                 // QEMU went away

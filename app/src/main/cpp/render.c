@@ -27,6 +27,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <stdatomic.h>
 #include <linux/falloc.h>
 
 #define TAG "asoft-render"
@@ -42,11 +43,12 @@ static ANativeWindow *win;
 static EGLDisplay dpy = EGL_NO_DISPLAY;
 static EGLSurface surf = EGL_NO_SURFACE;
 static EGLContext ctx = EGL_NO_CONTEXT;
-static GLuint prog, tex, vbo;
+static GLuint prog, tex, vbo, vao;
 static GLint u_scale;
 static int surf_w, surf_h;
 static int need_upload = 1;
-static uint64_t frames_drawn, frames_uploaded;
+static uint64_t frames_drawn;
+static _Atomic uint64_t frames_uploaded;
 
 /*
  * The app owns the guest's RAM: an app may not look into its child's /proc/<pid>/fd
@@ -152,12 +154,14 @@ Java_com_asoft_ios_Render_spawn(JNIEnv *env, jclass cls, jobjectArray jargv, job
         const char *c = (*env)->GetStringUTFChars(env, s, NULL);
         argv[i] = strdup(c);
         (*env)->ReleaseStringUTFChars(env, s, c);
+        (*env)->DeleteLocalRef(env, s);
     }
     for (int i = 0; i < ne; i++) {
         jstring s = (*env)->GetObjectArrayElement(env, jenvp, i);
         const char *c = (*env)->GetStringUTFChars(env, s, NULL);
         envp[i] = strdup(c);
         (*env)->ReleaseStringUTFChars(env, s, c);
+        (*env)->DeleteLocalRef(env, s);
     }
     const char *lc = (*env)->GetStringUTFChars(env, jlog, NULL);
     int sync_log = 0;
@@ -507,14 +511,22 @@ static void gl_setup(void)
         "out vec4 color;\n"
         "void main() { color = texture(t, uv); }\n";
     prog = glCreateProgram();
-    glAttachShader(prog, shader(GL_VERTEX_SHADER, vs));
-    glAttachShader(prog, shader(GL_FRAGMENT_SHADER, fs));
+    GLuint vs_id = shader(GL_VERTEX_SHADER, vs);
+    GLuint fs_id = shader(GL_FRAGMENT_SHADER, fs);
+    glAttachShader(prog, vs_id);
+    glAttachShader(prog, fs_id);
     glLinkProgram(prog);
+    glDeleteShader(vs_id);
+    glDeleteShader(fs_id);
     u_scale = glGetUniformLocation(prog, "scale");
     static const float quad[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -524,6 +536,10 @@ static void gl_setup(void)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+    glClearColor(0, 0, 0, 1);
+    glUseProgram(prog);
+    surf_w = 0;
+    surf_h = 0;
     need_upload = 1;
 }
 
@@ -542,6 +558,14 @@ static void egl_teardown(void)
     dpy = EGL_NO_DISPLAY;
     surf = EGL_NO_SURFACE;
     ctx = EGL_NO_CONTEXT;
+    prog = 0;
+    tex = 0;
+    vbo = 0;
+    vao = 0;
+    surf_w = 0;
+    surf_h = 0;
+    last_sum = 0;
+    need_upload = 1;
     if (win) {
         ANativeWindow_release(win);
         win = NULL;
@@ -604,39 +628,36 @@ Java_com_asoft_ios_Render_frame(JNIEnv *env, jclass cls, jint width, jint height
     }
     uint64_t sum = fb_sample();
     int resized = width != surf_w || height != surf_h;
-    if (!need_upload && !resized && sum == last_sum) {
+    int first_upload = need_upload;
+    if (!first_upload && !resized && sum == last_sum) {
         return JNI_FALSE;
     }
-    if (need_upload || sum != last_sum) {
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, fb_stride / 4);
-        if (need_upload) {
+    if (first_upload || sum != last_sum) {
+        if (first_upload) {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, fb_stride / 4);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fb_w, fb_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, fb);
         } else {
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, fb);
         }
         need_upload = 0;
         last_sum = sum;
-        frames_uploaded++;
+        atomic_fetch_add_explicit(&frames_uploaded, 1, memory_order_relaxed);
     }
-    surf_w = width;
-    surf_h = height;
-    /* fit, keeping the guest's aspect */
-    float sx = 1, sy = 1;
-    float gw = (float)fb_w / fb_h, sw = (float)width / height;
-    if (sw > gw) {
-        sx = gw / sw;
-    } else {
-        sy = sw / gw;
+    if (resized || first_upload) {
+        surf_w = width;
+        surf_h = height;
+        /* fit, keeping the guest's aspect */
+        float sx = 1, sy = 1;
+        float gw = (float)fb_w / fb_h, sw = (float)width / height;
+        if (sw > gw) {
+            sx = gw / sw;
+        } else {
+            sy = sw / gw;
+        }
+        glViewport(0, 0, width, height);
+        glUniform2f(u_scale, sx, sy);
     }
-    glViewport(0, 0, width, height);
-    glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(prog);
-    glUniform2f(u_scale, sx, sy);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     eglSwapBuffers(dpy, surf);
     frames_drawn++;
@@ -652,7 +673,6 @@ Java_com_asoft_ios_Render_clear(JNIEnv *env, jclass cls)
         fb = NULL;
     }
     if (ctx != EGL_NO_CONTEXT) {
-        glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         eglSwapBuffers(dpy, surf);
     }
@@ -661,5 +681,5 @@ Java_com_asoft_ios_Render_clear(JNIEnv *env, jclass cls)
 JNIEXPORT jlong JNICALL
 Java_com_asoft_ios_Render_uploads(JNIEnv *env, jclass cls)
 {
-    return (jlong)frames_uploaded;
+    return (jlong)atomic_load_explicit(&frames_uploaded, memory_order_relaxed);
 }
