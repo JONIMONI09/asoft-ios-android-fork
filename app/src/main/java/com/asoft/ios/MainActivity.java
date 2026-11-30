@@ -2331,7 +2331,9 @@ public class MainActivity extends Activity {
         LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
         listBox.setPadding(dp(20), dp(8), dp(20), dp(8));
-        if (affectedKgsl) {
+        final boolean devUnlocked = cfg.devUnlockGuards;
+        final boolean enforceLock = affectedKgsl && !devUnlocked;
+        if (affectedKgsl && !devUnlocked) {
             GpuCheck.Result r = GpuCheck.dir(this).isDirectory() ? GpuCheck.last(this) : null;
             String gpuName = (r != null && r.gpu != null && !r.gpu.isEmpty()) ? r.gpu : "Snapdragon / KGSL";
             TextView lockBanner = new TextView(this);
@@ -2341,6 +2343,78 @@ public class MainActivity extends Activity {
             lockBanner.setTextColor(0xffb45309);
             lockBanner.setPadding(0, 0, 0, dp(10));
             listBox.addView(lockBanner);
+        }
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        if (devUnlocked) {
+            TextView devBanner = new TextView(this);
+            devBanner.setText("DEVELOPER MODE UNLOCKED (#92 A/B Testing)\n"
+                    + "Required KGSL freeze protections & Vanilla 0.1.7 fallback are unlocked. "
+                    + "Disabling guards on an affected Snapdragon GPU may freeze and reboot your device!\n"
+                    + "Note: Keep Vanilla 0.1.7 fallback OFF during A/B tests so KGSL trace + O_SYNC are recorded.");
+            devBanner.setTextSize(12);
+            devBanner.setTypeface(Typeface.DEFAULT_BOLD);
+            devBanner.setTextColor(0xffff453a);
+            devBanner.setPadding(0, 0, 0, dp(8));
+            listBox.addView(devBanner);
+
+            LinearLayout presetRow1 = new LinearLayout(this);
+            presetRow1.setOrientation(LinearLayout.HORIZONTAL);
+            android.widget.Button bRun1 = new android.widget.Button(this);
+            bRun1.setText("Run 1: 4 OFF");
+            bRun1.setAllCaps(false);
+            bRun1.setTextSize(11);
+            android.widget.Button bRun2 = new android.widget.Button(this);
+            bRun2.setText("Run 2: FeatGuard");
+            bRun2.setAllCaps(false);
+            bRun2.setTextSize(11);
+            android.widget.Button bRun3 = new android.widget.Button(this);
+            bRun3.setText("Run 3: Multi-VMA");
+            bRun3.setAllCaps(false);
+            bRun3.setTextSize(11);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            presetRow1.addView(bRun1, plp);
+            presetRow1.addView(bRun2, plp);
+            presetRow1.addView(bRun3, plp);
+            listBox.addView(presetRow1);
+
+            android.widget.Button bRelock = new android.widget.Button(this);
+            bRelock.setText("Re-lock required #92 guards & Exit Developer Mode");
+            bRelock.setAllCaps(false);
+            bRelock.setTextSize(12);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(10);
+            listBox.addView(bRelock, rlp);
+
+            bRun1.setOnClickListener(v -> {
+                CompatConfig.save(this, CompatConfig.Config.issue92TestRun1AllOff());
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showSettings();
+                Toast.makeText(this, "Saved Run 1 (all 4 guards OFF + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
+            });
+            bRun2.setOnClickListener(v -> {
+                CompatConfig.save(this, CompatConfig.Config.issue92TestRun2FeatureGuardOnly());
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showSettings();
+                Toast.makeText(this, "Saved Run 2 (Feature Guard only + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
+            });
+            bRun3.setOnClickListener(v -> {
+                CompatConfig.save(this, CompatConfig.Config.issue92TestRun3MultiVmaOnly());
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showSettings();
+                Toast.makeText(this, "Saved Run 3 (Multi-VMA Bounce only + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
+            });
+            bRelock.setOnClickListener(v -> {
+                CompatConfig.Config safe = affectedKgsl
+                        ? CompatConfig.Config.recommendedForKnownKgslBug()
+                        : CompatConfig.Config.safeDefaults();
+                safe.devUnlockGuards = false;
+                CompatConfig.save(this, safe);
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showSettings();
+                Toast.makeText(this, "Developer Mode closed — required #92 KGSL protections re-locked ON.", Toast.LENGTH_LONG).show();
+            });
         }
 
         final boolean[] disableAllLogs = {cfg.disableAllLogging};
@@ -2364,8 +2438,8 @@ public class MainActivity extends Activity {
 
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
-            boolean lockedOn = affectedKgsl && (i == 3 || i == 4 || i == 5 || i == 6);
-            boolean lockedOff = affectedKgsl && i == 0;
+            boolean lockedOn = enforceLock && (i == 3 || i == 4 || i == 5 || i == 6);
+            boolean lockedOff = enforceLock && i == 0;
             boolean isLogOpt = (i == 1 || i == 2 || i == 11);
             boolean forcedLogOff = isLogOpt && disableAllLogs[0];
             android.widget.CheckBox cb = new android.widget.CheckBox(this);
@@ -2419,45 +2493,100 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(listBox);
 
+        Runnable commitSave = () -> {
+            cfg.devUnlockGuards = devUnlocked;
+            cfg.disableAllLogging = disableAllLogs[0];
+            cfg.vanillaFallback = checked[0];
+            cfg.kgslTrace = !disableAllLogs[0] && checked[1];
+            cfg.syncLogging = !disableAllLogs[0] && checked[2];
+            cfg.multiVmaBounce = checked[3];
+            cfg.kgslCacheSync = checked[4];
+            cfg.featureGuard = checked[5];
+            cfg.submitThrottle = checked[6];
+            cfg.lazySurfacesOff = checked[7];
+            cfg.allHostBounce = checked[8];
+            cfg.importThreadAlways = checked[9];
+            cfg.tuDebugSafe = checked[10];
+            cfg.verboseEngineLogs = !disableAllLogs[0] && checked[11];
+            CompatConfig.save(this, cfg);
+            CompatConfig.markGpuPromptHandled(this);
+            if (cfg.disableAllLogging) {
+                File runDir = Guest.runDir(this);
+                new File(runDir, "qemu.log").delete();
+                new File(runDir, "serial.txt").delete();
+                new File(runDir, CompatConfig.TRACE_FILE).delete();
+            }
+            showSettings();
+            Toast.makeText(this, cfg.disableAllLogging
+                    ? "All logging force-disabled (Terminal & live logs off now; QEMU/serial on next start)"
+                    : "Applies on next iOS 26 start", Toast.LENGTH_LONG).show();
+        };
+
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setCustomTitle(titleRow)
                 .setView(scroll)
                 .setPositiveButton("Save", (d, w) -> {
-                    cfg.disableAllLogging = disableAllLogs[0];
-                    cfg.vanillaFallback = checked[0];
-                    cfg.kgslTrace = !disableAllLogs[0] && checked[1];
-                    cfg.syncLogging = !disableAllLogs[0] && checked[2];
-                    cfg.multiVmaBounce = checked[3];
-                    cfg.kgslCacheSync = checked[4];
-                    cfg.featureGuard = checked[5];
-                    cfg.submitThrottle = checked[6];
-                    cfg.lazySurfacesOff = checked[7];
-                    cfg.allHostBounce = checked[8];
-                    cfg.importThreadAlways = checked[9];
-                    cfg.tuDebugSafe = checked[10];
-                    cfg.verboseEngineLogs = !disableAllLogs[0] && checked[11];
-                    CompatConfig.save(this, cfg);
-                    CompatConfig.markGpuPromptHandled(this);
-                    if (cfg.disableAllLogging) {
-                        File runDir = Guest.runDir(this);
-                        new File(runDir, "qemu.log").delete();
-                        new File(runDir, "serial.txt").delete();
-                        new File(runDir, CompatConfig.TRACE_FILE).delete();
+                    boolean missingGuard = affectedKgsl && devUnlocked
+                            && (checked[0] || !checked[3] || !checked[4] || !checked[5] || !checked[6]);
+                    if (missingGuard) {
+                        String vanWarn = checked[0]
+                                ? "\n\nNote: Vanilla 0.1.7 fallback is ON — this disables ALL shims including KGSL trace and O_SYNC logging!"
+                                : "";
+                        new AlertDialog.Builder(this)
+                                .setTitle("Warning: Kernel freeze risk")
+                                .setMessage("One or more required Issue #92 KGSL freeze protections are disabled in Developer Mode.\n\n"
+                                        + "Running iOS 26 with this configuration on an affected Snapdragon GPU may freeze and reboot your device."
+                                        + vanWarn)
+                                .setPositiveButton("Save anyway", (d2, w2) -> commitSave.run())
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    } else {
+                        commitSave.run();
                     }
-                    showSettings();
-                    Toast.makeText(this, cfg.disableAllLogging
-                            ? "All logging force-disabled (Terminal & live logs off now; QEMU/serial on next start)"
-                            : "Applies on next iOS 26 start", Toast.LENGTH_LONG).show();
                 })
-                .setNeutralButton(affectedKgsl ? "Reset optional" : "Reset (all off)", (d, w) -> {
+                .setNeutralButton(affectedKgsl ? "Reset & re-lock" : "Reset (all off)", (d, w) -> {
                     CompatConfig.resetDefaults(this);
                     showSettings();
                     Toast.makeText(this, affectedKgsl
-                            ? "Optional toggles reset (required KGSL protections kept ON)"
+                            ? "Optional toggles reset (Developer Mode closed, required KGSL protections locked ON)"
                             : "Defaults restored (all off)", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+        dlgRef[0] = dialog;
+
+        // Hidden Developer Mode trigger: tap dialog title 7 times (like Android Build Number)
+        final int[] devTaps = {0};
+        titleTxt.setOnClickListener(v -> {
+            if (devUnlocked) {
+                Toast.makeText(this, "Developer Mode is already active.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            devTaps[0]++;
+            int left = 7 - devTaps[0];
+            if (left > 0 && left <= 3) {
+                Toast.makeText(this, left + " more tap" + (left == 1 ? "" : "s") + " to unlock Developer Mode…", Toast.LENGTH_SHORT).show();
+            } else if (left <= 0) {
+                devTaps[0] = 0;
+                new AlertDialog.Builder(this)
+                        .setTitle("Unlock Developer Mode?")
+                        .setMessage("WARNING: Developer Mode unlocks the 4 required Issue #92 KGSL freeze protections "
+                                + "and Vanilla 0.1.7 fallback on affected Snapdragon GPUs.\n\n"
+                                + "Disabling these protections can cause an immediate Android kernel freeze and full device reboot. "
+                                + "Use this ONLY for Issue #92 A/B diagnostic testing.\n\n"
+                                + "You can re-lock everything at any time with \"Re-lock\" or \"Auto for GPU\".")
+                        .setPositiveButton("Unlock Developer Mode", (d, w) -> {
+                            CompatConfig.Config cur = CompatConfig.load(this).copy();
+                            cur.devUnlockGuards = true;
+                            CompatConfig.save(this, cur);
+                            dialog.dismiss();
+                            showSettings();
+                            showCompat26Dialog();
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        });
         autoBtn.setOnClickListener(v -> {
             GpuCheck.Result r = GpuCheck.dir(this).isDirectory() ? GpuCheck.last(this) : null;
             boolean sys = GpuCheck.systemDriver(this);

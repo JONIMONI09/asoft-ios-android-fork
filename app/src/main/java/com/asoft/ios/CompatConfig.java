@@ -30,6 +30,7 @@ final class CompatConfig {
     static final String KEY_TU_DEBUG_SAFE = "tu_debug_safe";
     static final String KEY_VERBOSE_ENGINE_LOGS = "verbose_engine_logs";
     static final String KEY_DISABLE_ALL_LOGGING = "disable_all_logging";
+    static final String KEY_DEV_UNLOCK_GUARDS = "dev_unlock_guards";
     static final String KEY_GPU_PROMPT_HANDLED = "gpu_prompt_handled";
 
     static final String TRACE_FILE = "kgsl-trace.txt";
@@ -58,6 +59,8 @@ final class CompatConfig {
         boolean tuDebugSafe = false;
         boolean verboseEngineLogs = false;
         boolean disableAllLogging = false;
+        /** Hidden Developer Mode: unlocks required #92 KGSL protections & Vanilla fallback for A/B testing. */
+        boolean devUnlockGuards = false;
 
         /** Stock defaults: everything off until opted in. */
         static Config safeDefaults() {
@@ -69,6 +72,27 @@ final class CompatConfig {
             Config c = new Config();
             c.kgslTrace = true;
             c.syncLogging = true;
+            return c;
+        }
+
+        /** Issue #92 A/B Run 1: all 4 KGSL guards OFF + KGSL trace & O_SYNC ON (Vanilla fallback OFF). */
+        static Config issue92TestRun1AllOff() {
+            Config c = traceOnly();
+            c.devUnlockGuards = true;
+            return c;
+        }
+
+        /** Issue #92 A/B Run 2: only Compat feature guard ON + KGSL trace & O_SYNC ON. */
+        static Config issue92TestRun2FeatureGuardOnly() {
+            Config c = issue92TestRun1AllOff();
+            c.featureGuard = true;
+            return c;
+        }
+
+        /** Issue #92 A/B Run 3: only Multi-VMA host-import bounce ON + KGSL trace & O_SYNC ON. */
+        static Config issue92TestRun3MultiVmaOnly() {
+            Config c = issue92TestRun1AllOff();
+            c.multiVmaBounce = true;
             return c;
         }
 
@@ -109,6 +133,7 @@ final class CompatConfig {
             c.tuDebugSafe = tuDebugSafe;
             c.verboseEngineLogs = verboseEngineLogs;
             c.disableAllLogging = disableAllLogging;
+            c.devUnlockGuards = devUnlockGuards;
             return c;
         }
 
@@ -139,14 +164,15 @@ final class CompatConfig {
 
     /**
      * Enforces the four core Issue #92 KGSL freeze protections on affected Snapdragon GPUs so users
-     * cannot accidentally disable them and trigger an Android kernel freeze / device reboot.
+     * cannot accidentally disable them and trigger an Android kernel freeze / device reboot,
+     * unless hidden Developer Mode ({@code devUnlockGuards}) is explicitly active for A/B testing.
      * Also enforces that all logging toggles stay OFF when {@code disableAllLogging} is enabled.
      */
     static Config enforceRequired(Config cfg, boolean affectedKgsl) {
         if (cfg == null) {
             cfg = Config.safeDefaults();
         }
-        if (affectedKgsl) {
+        if (affectedKgsl && !cfg.devUnlockGuards) {
             cfg.vanillaFallback = false;
             cfg.multiVmaBounce = true;
             cfg.kgslCacheSync = true;
@@ -180,6 +206,7 @@ final class CompatConfig {
         cfg.tuDebugSafe = p.getBoolean(KEY_TU_DEBUG_SAFE, false);
         cfg.verboseEngineLogs = p.getBoolean(KEY_VERBOSE_ENGINE_LOGS, false);
         cfg.disableAllLogging = p.getBoolean(KEY_DISABLE_ALL_LOGGING, false);
+        cfg.devUnlockGuards = p.getBoolean(KEY_DEV_UNLOCK_GUARDS, false);
         Config safe = enforceRequired(cfg, isAffectedKgslGpu(c));
         liveDisableAllLogging = safe.disableAllLogging;
         return safe;
@@ -208,6 +235,7 @@ final class CompatConfig {
                 .putBoolean(KEY_TU_DEBUG_SAFE, safe.tuDebugSafe)
                 .putBoolean(KEY_VERBOSE_ENGINE_LOGS, safe.verboseEngineLogs)
                 .putBoolean(KEY_DISABLE_ALL_LOGGING, safe.disableAllLogging)
+                .putBoolean(KEY_DEV_UNLOCK_GUARDS, safe.devUnlockGuards)
                 .commit();
     }
 
@@ -323,17 +351,18 @@ final class CompatConfig {
         if (cfg == null) {
             return "Off (defaults)";
         }
+        String devTag = cfg.devUnlockGuards ? " [DEV UNLOCKED]" : "";
         if (cfg.vanillaFallback) {
-            return "Off (Vanilla 0.1.7)";
+            return "Off (Vanilla 0.1.7)" + devTag;
         }
         int on = countActive(cfg);
         if (on == 0) {
-            return "Off (defaults)";
+            return "Off (defaults)" + devTag;
         }
         if (cfg.kgslTrace && cfg.syncLogging && on == 2) {
-            return "KGSL trace + sync logs";
+            return "KGSL trace + sync logs" + devTag;
         }
-        return on + " active" + (cfg.disableAllLogging ? " (all logs off)" : "");
+        return on + " active" + (cfg.disableAllLogging ? " (all logs off)" : "") + devTag;
     }
 
     static int countActive(Config cfg) {
@@ -359,7 +388,8 @@ final class CompatConfig {
     /** Human-readable log line recorded in app.txt before each iOS 26 compat launch. */
     static String describe(Config cfg, boolean icdShimmed) {
         if (cfg == null || cfg.vanillaFallback) {
-            return "gpu compat #92: vanilla fallback (all shims/overrides disabled)";
+            return "gpu compat #92: vanilla fallback (all shims/overrides disabled)"
+                    + (cfg != null && cfg.devUnlockGuards ? ", devUnlock=on" : "");
         }
         return "gpu compat #92: icdShim=" + (icdShimmed ? "on" : "off")
                 + ", kgslTrace=" + b(cfg.kgslTrace)
@@ -373,7 +403,8 @@ final class CompatConfig {
                 + ", tuThread=" + (cfg.importThreadAlways ? "always" : "default")
                 + ", tuDebug=" + (cfg.tuDebugSafe ? SAFE_TU_DEBUG : "off")
                 + ", verboseLog=" + b(cfg.verboseEngineLogs)
-                + ", disableAllLogs=" + b(cfg.disableAllLogging);
+                + ", disableAllLogs=" + b(cfg.disableAllLogging)
+                + ", devUnlock=" + b(cfg.devUnlockGuards);
     }
 
     private static String b(boolean v) {

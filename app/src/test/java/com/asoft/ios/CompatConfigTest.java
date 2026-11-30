@@ -194,4 +194,58 @@ public class CompatConfigTest {
         assertTrue(cfg.submitThrottle);
         assertTrue(CompatConfig.summary(cfg).contains("all logs off"));
     }
+
+    @Test
+    public void devUnlockGuardsAllowsIsolationAndIssue92PresetsGenerateExpectedEnv() {
+        File nativeLib = new File("/app/lib/arm64");
+        File links = new File("/app/files/lib");
+        File run = new File("/app/files/run");
+
+        // Run 1: all 4 guards OFF, trace + O_SYNC ON, vanillaFallback OFF
+        CompatConfig.Config r1 = CompatConfig.Config.issue92TestRun1AllOff();
+        CompatConfig.enforceRequired(r1, true);
+        assertTrue(r1.devUnlockGuards);
+        assertFalse(r1.vanillaFallback);
+        assertFalse(r1.multiVmaBounce);
+        assertFalse(r1.kgslCacheSync);
+        assertFalse(r1.featureGuard);
+        assertFalse(r1.submitThrottle);
+        assertTrue(r1.kgslTrace);
+        assertTrue(r1.syncLogging);
+        assertTrue(CompatConfig.summary(r1).contains("DEV UNLOCKED"));
+        Map<String, String> env1 = CompatConfig.envAdditions(true, false, r1, nativeLib, links, run, null);
+        assertEquals("1", env1.get("ASOFT_SYNC_LOG"));
+        assertEquals("1", env1.get("ASOFT_SYNC_SERIAL"));
+        assertTrue(env1.get("ASOFT_KGSL_TRACE_FILE").endsWith(CompatConfig.TRACE_FILE));
+        assertTrue(env1.containsKey("LD_PRELOAD"));
+        assertTrue(env1.containsKey("ASOFT_REAL_TURNIP_PATH"));
+        assertFalse(env1.containsKey("ASOFT_SHIM_MULTI_VMA_BOUNCE"));
+        assertFalse(env1.containsKey("ASOFT_SHIM_FEATURE_GUARD"));
+        assertFalse(env1.containsKey("ASOFT_SHIM_CACHE_SYNC"));
+        assertFalse(env1.containsKey("ASOFT_SHIM_SUBMIT_THROTTLE"));
+
+        // Run 2: only featureGuard ON + trace/O_SYNC
+        CompatConfig.Config r2 = CompatConfig.Config.issue92TestRun2FeatureGuardOnly();
+        CompatConfig.enforceRequired(r2, true);
+        Map<String, String> env2 = CompatConfig.envAdditions(true, false, r2, nativeLib, links, run, null);
+        assertEquals("1", env2.get("ASOFT_SHIM_FEATURE_GUARD"));
+        assertFalse(env2.containsKey("ASOFT_SHIM_MULTI_VMA_BOUNCE"));
+        assertTrue(env2.containsKey("ASOFT_KGSL_TRACE_FILE"));
+
+        // Run 3: only multiVmaBounce ON + trace/O_SYNC
+        CompatConfig.Config r3 = CompatConfig.Config.issue92TestRun3MultiVmaOnly();
+        CompatConfig.enforceRequired(r3, true);
+        Map<String, String> env3 = CompatConfig.envAdditions(true, false, r3, nativeLib, links, run, null);
+        assertEquals("1", env3.get("ASOFT_SHIM_MULTI_VMA_BOUNCE"));
+        assertFalse(env3.containsKey("ASOFT_SHIM_FEATURE_GUARD"));
+        assertTrue(env3.containsKey("ASOFT_KGSL_TRACE_FILE"));
+
+        // Vanilla fallback in dev mode bypasses everything (true stock 0.1.7)
+        CompatConfig.Config van = CompatConfig.Config.safeDefaults();
+        van.devUnlockGuards = true;
+        van.vanillaFallback = true;
+        CompatConfig.enforceRequired(van, true);
+        assertTrue(van.vanillaFallback);
+        assertTrue(CompatConfig.envAdditions(true, false, van, nativeLib, links, run, null).isEmpty());
+    }
 }
