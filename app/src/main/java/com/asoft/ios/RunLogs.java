@@ -51,23 +51,15 @@ final class RunLogs {
 
     /** Every log that is there now, the running system's first; empty files are left out. */
     static List<Item> all(Context c) {
-        File run = Guest.runDir(c), log = AppLog.dir(c);
+        File log = AppLog.dir(c);
         List<Item> out = new ArrayList<>();
-        item(out, "console", "iOS console", "The guest's serial console: launchd, migrators, AMFI, panics",
-                new File(run, "serial.txt"), LATIN1, true);
-        item(out, "stderr", "QEMU stderr", "The engine: el-sample stats, native-EL0 TLB invalidations, stub waits",
-                new File(run, "qemu-stderr.txt"), LATIN1, true);
-        item(out, "qemu", "QEMU guest errors", "-d guest_errors,unimp: what TCG could not do",
-                new File(run, "qemu.log"), LATIN1, true);
-        item(out, "cmdline", "QEMU command line", "This run's QEMU arguments", new File(run, "cmdline.txt"),
-                StandardCharsets.UTF_8, true);
-        item(out, "kgsl-trace", "KGSL & Vulkan shim trace", "Sync-written Vulkan host imports and KGSL ioctls",
-                new File(run, CompatConfig.TRACE_FILE), LATIN1, true);
-        item(out, "app-log", "App log (app.txt)", "App decisions, GPU compat flags, starts, saves, and reboot archive events",
-                new File(run, "app.txt"), StandardCharsets.UTF_8, true);
-        item(out, "boot-diag", "Boot & stall diagnostics", "App version, files/permissions, QEMU thread state, optional WADB check",
-                new File(run, BootDiagnostics.FILE_NAME), StandardCharsets.UTF_8, true);
-        // Preserved hard-reboot archives (newest first, never overwritten by the next boot)
+        // 1. Live / primary logs from single source of truth (LogCatalog)
+        for (LogCatalog.Spec s : LogCatalog.specs()) {
+            if (s.location == LogCatalog.Location.RUN_DIR) {
+                item(out, s.key, s.title, s.meta, LogCatalog.resolveFile(c, s), s.charset, s.live);
+            }
+        }
+        // 2. Preserved hard-reboot archives (newest first, never overwritten by the next boot)
         File[] reboots = log.listFiles(f -> f.isDirectory() && f.getName().startsWith(AppLog.REBOOT_DIR_PREFIX));
         if (reboots != null && reboots.length > 0) {
             Arrays.sort(reboots, (a, b) -> b.getName().compareTo(a.getName()));
@@ -86,18 +78,13 @@ final class RunLogs {
                 }
             }
         }
-        item(out, "engine", "Engine test log", "What the engine test measured (el0bench.log)",
-                new File(c.getExternalFilesDir(null), EngineService.LOG), StandardCharsets.UTF_8, false);
-        item(out, "last-console", "Previous run: console", "The end of the boot before this one",
-                new File(log, "last-serial.txt"), LATIN1, false);
-        item(out, "last-stderr", "Previous run: QEMU stderr", "The end of the boot before this one",
-                new File(log, "last-qemu-stderr.txt"), LATIN1, false);
-        item(out, "last-kgsl-trace", "Previous run: KGSL/Vulkan trace", "The end of the shim trace before this boot",
-                new File(log, "last-" + CompatConfig.TRACE_FILE), LATIN1, false);
-        item(out, "last-boot-diag", "Previous run: boot diagnostics", "Boot & stall diagnostics from the previous run",
-                new File(log, "last-" + BootDiagnostics.FILE_NAME), StandardCharsets.UTF_8, false);
-        // the setup's kept evidence: the console and QEMU's stderr around the first no-answer and pid jump,
-        // and the lasts of a stall (PhoneSetup26.stalled, SetupTick)
+        // 3. Previous-run & external logs from LogCatalog
+        for (LogCatalog.Spec s : LogCatalog.specs()) {
+            if (s.location != LogCatalog.Location.RUN_DIR) {
+                item(out, s.key, s.title, s.meta, LogCatalog.resolveFile(c, s), s.charset, s.live);
+            }
+        }
+        // 4. Setup's kept evidence: console and QEMU stderr around stalls / pid jumps
         File[] kept = new File(PhoneSetup26.work(c), "phone/logs").listFiles();
         if (kept != null) {
             Arrays.sort(kept, Comparator.comparingLong(File::lastModified).reversed()

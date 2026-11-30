@@ -67,42 +67,18 @@ final class LiveTerminalDialog {
     private LiveTerminalDialog() {}
 
     private static List<Source> buildSources(Activity a) {
-        File run = Guest.runDir(a);
         File logDir = AppLog.dir(a);
         PerfConfig perf = PerfConfig.load(a);
         CompatConfig.Config compat = CompatConfig.load(a);
 
         List<Source> list = new ArrayList<>();
-        list.add(new Source("iOS Serial (serial.txt)",
-                new File(run, "serial.txt"), new File(logDir, "last-serial.txt"), null));
-        list.add(new Source("App log (app.txt)",
-                new File(run, "app.txt"), new File(logDir, "app.txt"), null));
-        list.add(new Source("QEMU stderr (qemu-stderr.txt)",
-                new File(run, "qemu-stderr.txt"), new File(logDir, "last-qemu-stderr.txt"), null));
-        list.add(new Source("QEMU guest errors (qemu.log)",
-                new File(run, "qemu.log"), null,
-                perf.disableQemuLog
-                        ? "[Disabled by setting]\nQEMU guest_errors log is turned OFF in Advanced performance > Disable QEMU guest_errors log (-d off).\nTurn that switch OFF there and restart iOS to record qemu.log."
-                        : null));
-        list.add(new Source("QEMU command line (cmdline.txt)",
-                new File(run, "cmdline.txt"), null, null));
-        list.add(new Source("KGSL & Vulkan shim trace (kgsl-trace.txt)",
-                new File(run, CompatConfig.TRACE_FILE), new File(logDir, "last-" + CompatConfig.TRACE_FILE),
-                !compat.kgslTrace
-                        ? "[Disabled by setting]\nKGSL crash trace is turned OFF in Settings > iOS 26 GPU compatibility (#92) for maximum performance.\nEnable it there only when diagnosing GPU issues."
-                        : null));
-        list.add(new Source("Boot & stall diagnostics (boot-diag.txt)",
-                new File(run, BootDiagnostics.FILE_NAME), new File(logDir, "last-" + BootDiagnostics.FILE_NAME), null));
-        list.add(new Source("UI Freeze / ANR log (last-ui-freeze.txt)",
-                new File(run, FreezeWatchdog.FILE_NAME), null, null));
-        list.add(new Source("App crash log (last-app-crash.txt)",
-                new File(run, CrashHandler.CRASH_FILE), null, null));
-        list.add(new Source("Engine test log (el0bench.log)",
-                new File(a.getExternalFilesDir(null), EngineService.LOG), null, null));
-        list.add(new Source("Previous run: iOS Serial",
-                new File(logDir, "last-serial.txt"), null, null));
-        list.add(new Source("Previous run: QEMU stderr",
-                new File(logDir, "last-qemu-stderr.txt"), null, null));
+        for (LogCatalog.Spec s : LogCatalog.specs()) {
+            list.add(new Source(
+                    s.title,
+                    LogCatalog.resolveFile(a, s),
+                    LogCatalog.resolveFallback(a, s),
+                    LogCatalog.disabledNotice(s, compat, perf)));
+        }
 
         // Include preserved hard-reboot archives (newest first)
         File[] reboots = logDir.listFiles(f -> f.isDirectory() && f.getName().startsWith(AppLog.REBOOT_DIR_PREFIX));

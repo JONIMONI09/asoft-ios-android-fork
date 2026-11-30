@@ -107,29 +107,15 @@ final class AppLog {
     }
 
     /**
-     * Scans all active log files in files/run/ and files/log/app.txt and repairs/resets any F2FS NUL-damaged files
+     * Scans all active repairable log files from LogCatalog and repairs/resets any F2FS NUL-damaged files
      * so new sessions and Live Terminal always read clean, fresh logs after a phone reboot.
      */
     static int repairDamagedLogs(Context c) {
         if (c == null) {
             return 0;
         }
-        File run = Guest.runDir(c);
-        File logDir = dir(c);
-        File[] targets = {
-                new File(run, "app.txt"),
-                new File(run, "serial.txt"),
-                new File(run, "qemu-stderr.txt"),
-                new File(run, "qemu.log"),
-                new File(run, CompatConfig.TRACE_FILE),
-                new File(run, BootDiagnostics.FILE_NAME),
-                new File(run, FreezeWatchdog.FILE_NAME),
-                new File(run, CrashHandler.CRASH_FILE),
-                new File(run, "cmdline.txt"),
-                new File(logDir, "app.txt")
-        };
         int fixed = 0;
-        for (File f : targets) {
+        for (File f : LogCatalog.repairableFiles(c)) {
             if (RunLogs.repairFileIfDamaged(f)) {
                 fixed++;
             }

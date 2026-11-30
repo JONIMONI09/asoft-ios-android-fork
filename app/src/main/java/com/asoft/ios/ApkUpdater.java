@@ -221,11 +221,65 @@ final class ApkUpdater {
         return asset;
     }
 
-    static void clearCache(Context c) {
-        File dir = ShareProvider.dir(c);
+    private static final String PREFS_STATE = "apk_updater_state";
+    private static final String KEY_PENDING = "pending_in_progress";
+    private static final String KEY_TAG = "pending_tag";
+    private static final String KEY_NAME = "pending_name";
+    private static final String KEY_URL = "pending_url";
+    private static final String KEY_SHA = "pending_sha";
+    private static final String KEY_SIZE = "pending_size";
+
+    static void savePendingDownload(Context c, ReleaseAsset asset) {
+        if (c == null || asset == null) {
+            return;
+        }
+        c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_PENDING, true)
+                .putString(KEY_TAG, asset.tag)
+                .putString(KEY_NAME, asset.assetName)
+                .putString(KEY_URL, asset.downloadUrl)
+                .putString(KEY_SHA, asset.expectedSha256)
+                .putLong(KEY_SIZE, asset.sizeBytes)
+                .commit();
+    }
+
+    static void clearPendingDownload(Context c) {
+        if (c == null) {
+            return;
+        }
+        c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    static ReleaseAsset loadPendingDownload(Context c) {
+        if (c == null) {
+            return null;
+        }
+        android.content.SharedPreferences p = c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE);
+        if (!p.getBoolean(KEY_PENDING, false)) {
+            return null;
+        }
+        String url = p.getString(KEY_URL, null);
+        if (url == null || url.isEmpty()) {
+            clearPendingDownload(c);
+            return null;
+        }
+        return new ReleaseAsset(
+                p.getString(KEY_TAG, ""),
+                p.getString(KEY_NAME, APK_FILE_NAME),
+                url,
+                p.getString(KEY_SHA, null),
+                p.getLong(KEY_SIZE, -1L));
+    }
+
+    static boolean isDownloadActive() {
+        return activeConn != null;
+    }
+
+    /** Deletes all .apk and .apk.part files in @dir and returns [removedCount, freedBytes]. */
+    static long[] clearCacheDir(File dir) {
         long freed = 0;
-        int removed = 0;
-        File[] files = dir.listFiles();
+        long removed = 0;
+        File[] files = dir != null ? dir.listFiles() : null;
         if (files != null) {
             for (File f : files) {
                 String n = f.getName();
@@ -238,9 +292,14 @@ final class ApkUpdater {
                 }
             }
         }
-        if (removed > 0) {
+        return new long[] {removed, freed};
+    }
+
+    static void clearCache(Context c) {
+        long[] res = clearCacheDir(ShareProvider.dir(c));
+        if (res[0] > 0) {
             AppLog.note(c, String.format(java.util.Locale.ROOT,
-                    "updater: cleared %d leftover APK cache file(s) (%.1f MB)", removed, freed / 1e6));
+                    "updater: cleared %d leftover APK cache file(s) (%.1f MB)", res[0], res[1] / 1e6));
         }
     }
 
@@ -321,6 +380,7 @@ final class ApkUpdater {
 
     static VerifyResult downloadAndVerify(Context c, ReleaseAsset asset, ProgressCb cb) throws Exception {
         activeCancelled = false;
+        savePendingDownload(c, asset);
         File dir = ShareProvider.dir(c);
         dir.mkdirs();
         File out = new File(dir, APK_FILE_NAME);
@@ -375,6 +435,7 @@ final class ApkUpdater {
             if (!tmp.renameTo(out)) {
                 throw new IOException("Could not finalize downloaded APK");
             }
+            clearPendingDownload(c);
         } catch (Exception e) {
             tmp.delete();
             if (activeCancelled) {

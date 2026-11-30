@@ -1,10 +1,15 @@
 # Repository Agent Guidelines (`asoft-ios-android-fork`)
 
-## 1. Structural Code Intelligence (`codegraph`)
+## 1. Structural Code Intelligence & Static Analysis (`codegraph` + Android `fallow` Equivalents)
 - **Use CodeGraph first** (`@colbymchenry/codegraph`) for symbol lookups, callers/callees, dependency mapping, and impact analysis before refactoring across Java and C/C++ files:
   - Keep the local index out of Git: `codegraph init --local-only` (`.codegraph/` is gitignored).
   - Check index freshness with `codegraph status` (and `codegraph sync` when running headless).
+  - Use `codegraph cycles` (circular import check), `codegraph impact <symbol>`, and `codegraph affected <files>` to find impacted tests.
   - Always verify exact line numbers and code directly in source files after querying the graph — never hallucinate symbols or APIs.
+- **Android / Java / NDK C equivalents of `npm run fallow`:**
+  - **Duplication / Copy-Paste:** `npx jscpd app/src/main/` (Java + C + Python token-based clone detection).
+  - **Dead Code / Unused Resources & APIs:** `./gradlew lintDebug` (`UnusedResources`, `UnusedIds`, `NewApi`, `DrawAllocation`) and `javac -Xlint:all`.
+  - **Deep Static Analysis (optional):** PMD / SpotBugs (Java bytecode) and `clang-tidy` / `cppcheck` (NDK C).
 
 ## 2. Branch & Fork Discipline
 - **Work ONLY on `JONIMONI09/asoft-ios-android-fork`** (`advanced-stuff`, `main`, `work-ci-branch`).
@@ -15,6 +20,7 @@
 ## 3. Stability & Safety Rules
 - **Issue #92 (`kgsl_shim.c`):** Do NOT modify `app/src/main/cpp/kgsl_shim.c` during ongoing hardware A/B isolation testing unless explicitly requested.
 - **Main Thread / Performance:** Never perform synchronous flash I/O or acquire heavy global locks (`synchronized (Guest.class)`) on the Android UI thread (`ScreenActivity.doFrame()`, touch handlers).
+- **Single Source of Truth for Logs (`LogCatalog.java`):** Register every new static log file ONLY in `LogCatalog.java` (never duplicate hardcoded log lists in `RunLogs`, `LiveTerminalDialog`, `AppLog`, or `LogHtmlExporter`). `LogCatalogConsistencyTest` enforces 0 duplicates and 100% coverage.
 - **Logging Self-Healing:** Any log reader must use `RunLogs.sanitizeAndRecover()` to handle F2FS zero-filled (`0x00`) extents after hard reboots, and never allow raw log text to be injected as unescaped HTML.
 
 ## 4. Verification & Documentation Checklist (Required Before Every Commit)
@@ -26,7 +32,7 @@
    ```bash
    bash gradlew -Dorg.gradle.java.home="$(dirname "$(dirname "$(readlink -f "$(which javac)")")")" buildCMakeDebug --warning-mode=all
    ```
-3. **Android Lint:** Confirm 0 new lint errors/warnings in modified files (`lintDebug`).
+3. **Android Lint & CodeGraph:** Confirm 0 new lint errors/warnings in modified files (`lintDebug`), 0 circular imports (`codegraph cycles`), and synced graph (`codegraph sync`).
 4. **Commit Messages & Docs:**
    - Write clear, multi-line commit descriptions (subject + bullet body explaining what changed and why).
    - Document every user-facing feature, fix, and hardware finding in `docs/CHANGES.md`.
