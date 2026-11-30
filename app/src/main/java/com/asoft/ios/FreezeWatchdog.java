@@ -34,7 +34,11 @@ final class FreezeWatchdog {
     private FreezeWatchdog() {}
 
     static synchronized void install(Context context) {
-        if (thread != null) {
+        if (CompatConfig.liveDisableAllLogging) {
+            stop();
+            return;
+        }
+        if (thread != null && thread.isAlive()) {
             return;
         }
         Context app = context.getApplicationContext();
@@ -85,6 +89,15 @@ final class FreezeWatchdog {
         t.setDaemon(true);
         thread = t;
         t.start();
+    }
+
+    /** Immediately stops the UI freeze watchdog thread (e.g. when Force disable ALL logging is enabled). */
+    static synchronized void stop() {
+        Thread t = thread;
+        thread = null;
+        if (t != null) {
+            t.interrupt();
+        }
     }
 
     /** Formats a bounded human-readable freeze report (pure Java for CrashPersistenceTest). */

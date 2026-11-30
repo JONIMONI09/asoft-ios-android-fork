@@ -229,6 +229,13 @@ final class CompatConfig {
         liveDisableAllLogging = safe.disableAllLogging;
         if (safe.disableAllLogging) {
             PerfConfig.liveLogInteractionTiming = false;
+            AppLog.stopPeriodicFlush();
+            FreezeWatchdog.stop();
+        } else {
+            if (!safe.keepCrashLogs) {
+                AppLog.stopPeriodicFlush();
+            }
+            FreezeWatchdog.install(c);
         }
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_VANILLA_FALLBACK, safe.vanillaFallback)
