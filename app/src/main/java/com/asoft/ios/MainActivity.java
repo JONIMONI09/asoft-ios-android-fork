@@ -970,18 +970,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** What is rarely needed for one system: a boot without its save, its screen and memory, erasing or removing it. */
+    /** Clean, non-redundant per-OS menu: saves, screen, memory, performance, and grouped reset/remove. */
     private void showMenu(Panel c) {
         int os = c.os;
         if (!installed(os)) {
             return;
         }
         PopupMenu m = new PopupMenu(this, c.menu, Gravity.END);
-        boolean up = Guest.running() && Guest.os(this) == os;
-        if (!up) {
-            m.getMenu().add(0, 1, 0, "Boot, not from the save");
-        }
-        m.getMenu().add(0, 8, 0, "Manage / delete all saves…");
+        m.getMenu().add(0, 8, 0, "Manage saves…");
         if (os == Guest.IOS26) {
             m.getMenu().add(0, 2, 0, "Screen: " + (Guest.scale26(this) == 2 ? "2x (faster)" : "3x (sharp)"));
         }
@@ -989,30 +985,45 @@ public class MainActivity extends Activity {
         m.getMenu().add(0, 9, 0, "Advanced performance…");
         CrashReport.Record crash = CrashReport.latestFor(this, os);     // (three small files)
         if (crash != null) {
-            m.getMenu().add(0, 6, 0, "Report the last crash…");
+            m.getMenu().add(0, 6, 0, "Report last crash…");
         }
-        if (os == Guest.IOS26) {
-            m.getMenu().add(0, 7, 0, "Install an .ipa…");
-        }
-        m.getMenu().add(0, 4, 0, os == Guest.WATCH
-                ? "Factory reset watch (keep watchOS)…"
-                : "Factory reset iPhone (keep " + systemName(os) + ")…");
-        m.getMenu().add(0, 5, 0, "Remove from this phone…");
+        m.getMenu().add(0, 4, 0, "Reset or remove…");
         m.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
-                case 1: bootCold(os); break;
                 case 2: chooseScale26(); break;
                 case 3: chooseRam(os); break;
-                case 4: askErase(os); break;
+                case 4: askResetOrRemove(os); break;
                 case 6: CrashReport.show(this, crash); break;
-                case 7: installIpa(); break;
                 case 8: askManageSaves(os); break;
                 case 9: showPerfDialog(os); break;
-                default: askRemove(os);
+                default: break;
             }
             return true;
         });
         m.show();
+    }
+
+    /** Clean confirmation chooser separating Factory Reset (keeps OS) from full Removal. */
+    private void askResetOrRemove(int os) {
+        String name = systemName(os);
+        String resetLabel = os == Guest.WATCH
+                ? "Factory reset watch (keep watchOS)"
+                : "Factory reset iPhone (keep " + name + ")";
+        String[] choices = {
+                resetLabel,
+                "Remove " + name + " from this phone"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(name + " — Reset or remove")
+                .setItems(choices, (d, which) -> {
+                    if (which == 0) {
+                        askErase(os);
+                    } else {
+                        askRemove(os);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     /** Advanced QEMU, CPU, disk, display, and touch performance dialog inside the 3-dot OS menu. */
@@ -2508,76 +2519,100 @@ public class MainActivity extends Activity {
 
         LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
-        listBox.setPadding(dp(20), dp(8), dp(20), dp(8));
+        listBox.setPadding(dp(20), dp(8), dp(20), dp(14));
         final boolean devUnlocked = cfg.devUnlockGuards;
         final boolean enforceLock = affectedKgsl && !devUnlocked;
         if (affectedKgsl && !devUnlocked) {
             GpuCheck.Result r = GpuCheck.dir(this).isDirectory() ? GpuCheck.last(this) : null;
             String gpuName = (r != null && r.gpu != null && !r.gpu.isEmpty()) ? r.gpu : "Snapdragon / KGSL";
             TextView lockBanner = new TextView(this);
-            lockBanner.setText("Affected GPU detected (" + gpuName + "): Required Issue #92 freeze protections "
-                    + "are locked ON (greyed out) to prevent Android kernel freezes and device reboots.");
-            lockBanner.setTextSize(12);
-            lockBanner.setTextColor(0xffb45309);
-            lockBanner.setPadding(0, 0, 0, dp(10));
-            listBox.addView(lockBanner);
+            lockBanner.setText("✓ " + gpuName + " — 4 required #92 freeze protections are active & locked ON.");
+            lockBanner.setTextSize(12.5f);
+            lockBanner.setTextColor(0xff30d158);
+            lockBanner.setPadding(dp(12), dp(9), dp(12), dp(9));
+            android.graphics.drawable.GradientDrawable okBg = new android.graphics.drawable.GradientDrawable();
+            okBg.setColor(0x1f30d158);
+            okBg.setCornerRadius(dp(12));
+            okBg.setStroke(Math.max(1, dp(0.75f)), 0x4430d158);
+            lockBanner.setBackground(okBg);
+            LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(-1, -2);
+            lbp.bottomMargin = dp(12);
+            listBox.addView(lockBanner, lbp);
         }
 
         final AlertDialog[] dlgRef = new AlertDialog[1];
         if (devUnlocked) {
             TextView devBanner = new TextView(this);
-            devBanner.setText("DEVELOPER MODE UNLOCKED (#92 A/B Testing)\n"
-                    + "Required KGSL freeze protections & Vanilla 0.1.7 fallback are unlocked. "
-                    + "Disabling guards on an affected Snapdragon GPU may freeze and reboot your device!\n"
-                    + "Note: Keep Vanilla 0.1.7 fallback OFF during A/B tests so KGSL trace + O_SYNC are recorded.");
-            devBanner.setTextSize(12);
-            devBanner.setTypeface(Typeface.DEFAULT_BOLD);
-            devBanner.setTextColor(0xffff453a);
-            devBanner.setPadding(0, 0, 0, dp(8));
-            listBox.addView(devBanner);
+            devBanner.setText("DEVELOPER MODE (#92 A/B Testing)\n"
+                    + "Guards & Vanilla fallback unlocked. Disabling guards on SM8650 may freeze/reboot the device. "
+                    + "Keep Vanilla OFF during A/B tests so KGSL trace + O_SYNC are recorded.");
+            devBanner.setTextSize(11.5f);
+            devBanner.setTextColor(0xffff6961);
+            devBanner.setPadding(dp(12), dp(9), dp(12), dp(9));
+            android.graphics.drawable.GradientDrawable devBg = new android.graphics.drawable.GradientDrawable();
+            devBg.setColor(0x1fff453a);
+            devBg.setCornerRadius(dp(12));
+            devBg.setStroke(Math.max(1, dp(0.75f)), 0x55ff453a);
+            devBanner.setBackground(devBg);
+            LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(-1, -2);
+            dbp.bottomMargin = dp(10);
+            listBox.addView(devBanner, dbp);
 
             LinearLayout presetRow1 = new LinearLayout(this);
             presetRow1.setOrientation(LinearLayout.HORIZONTAL);
-            android.widget.Button bRun1 = new android.widget.Button(this);
-            bRun1.setText("Run 1: 4 OFF");
-            bRun1.setAllCaps(false);
-            bRun1.setTextSize(11);
-            android.widget.Button bRun2 = new android.widget.Button(this);
-            bRun2.setText("Run 2: FeatGuard");
-            bRun2.setAllCaps(false);
-            bRun2.setTextSize(11);
-            android.widget.Button bRun3 = new android.widget.Button(this);
-            bRun3.setText("Run 3: Multi-VMA");
-            bRun3.setAllCaps(false);
-            bRun3.setTextSize(11);
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            presetRow1.addView(bRun1, plp);
-            presetRow1.addView(bRun2, plp);
-            presetRow1.addView(bRun3, plp);
-            listBox.addView(presetRow1);
+            String[] pNames = {"Run 1: 4 OFF", "Run 2: FeatGuard", "Run 3: Multi-VMA"};
+            TextView[] pBtns = new TextView[3];
+            for (int pi = 0; pi < 3; pi++) {
+                TextView pb = new TextView(this);
+                pb.setText(pNames[pi]);
+                pb.setTextSize(12);
+                pb.setTypeface(Typeface.DEFAULT_BOLD);
+                pb.setTextColor(TEXT);
+                pb.setGravity(Gravity.CENTER);
+                pb.setPadding(dp(6), dp(9), dp(6), dp(9));
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setColor(0xff222226);
+                bg.setCornerRadius(dp(10));
+                bg.setStroke(Math.max(1, dp(0.75f)), 0xff3a3a40);
+                pb.setBackground(bg);
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (pi > 0) plp.leftMargin = dp(6);
+                presetRow1.addView(pb, plp);
+                pBtns[pi] = pb;
+            }
+            LinearLayout.LayoutParams prlp = new LinearLayout.LayoutParams(-1, -2);
+            prlp.bottomMargin = dp(8);
+            listBox.addView(presetRow1, prlp);
 
-            android.widget.Button bRelock = new android.widget.Button(this);
-            bRelock.setText("Re-lock required #92 guards & Exit Developer Mode");
-            bRelock.setAllCaps(false);
-            bRelock.setTextSize(12);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = dp(10);
+            TextView bRelock = new TextView(this);
+            bRelock.setText("Re-lock #92 guards & Exit Developer Mode");
+            bRelock.setTextSize(12.5f);
+            bRelock.setTypeface(Typeface.DEFAULT_BOLD);
+            bRelock.setTextColor(0xffff6961);
+            bRelock.setGravity(Gravity.CENTER);
+            bRelock.setPadding(dp(10), dp(9), dp(10), dp(9));
+            android.graphics.drawable.GradientDrawable relBg = new android.graphics.drawable.GradientDrawable();
+            relBg.setColor(0x22ff453a);
+            relBg.setCornerRadius(dp(10));
+            relBg.setStroke(Math.max(1, dp(0.75f)), 0x66ff453a);
+            bRelock.setBackground(relBg);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = dp(12);
             listBox.addView(bRelock, rlp);
 
-            bRun1.setOnClickListener(v -> {
+            pBtns[0].setOnClickListener(v -> {
                 CompatConfig.save(this, CompatConfig.Config.issue92TestRun1AllOff());
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
                 Toast.makeText(this, "Saved Run 1 (all 4 guards OFF + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
             });
-            bRun2.setOnClickListener(v -> {
+            pBtns[1].setOnClickListener(v -> {
                 CompatConfig.save(this, CompatConfig.Config.issue92TestRun2FeatureGuardOnly());
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
                 Toast.makeText(this, "Saved Run 2 (Feature Guard only + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
             });
-            bRun3.setOnClickListener(v -> {
+            pBtns[2].setOnClickListener(v -> {
                 CompatConfig.save(this, CompatConfig.Config.issue92TestRun3MultiVmaOnly());
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
@@ -2597,23 +2632,6 @@ public class MainActivity extends Activity {
 
         final boolean[] disableAllLogs = {cfg.disableAllLogging};
         final android.widget.CheckBox[] boxes = new android.widget.CheckBox[labels.length];
-
-        android.widget.CheckBox cbDisableAll = new android.widget.CheckBox(this);
-        cbDisableAll.setText("Force disable ALL logging (zero logs & disables Terminal while iOS runs)");
-        cbDisableAll.setTypeface(Typeface.DEFAULT_BOLD);
-        cbDisableAll.setTextSize(14);
-        cbDisableAll.setChecked(disableAllLogs[0]);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        mlp.bottomMargin = dp(4);
-        listBox.addView(cbDisableAll, mlp);
-
-        TextView masterDesc = new TextView(this);
-        masterDesc.setText("Master switch: greys out and disables all logging options below, stops QEMU/App/iOS serial/KGSL log writes, and disables the floating Terminal while iOS runs.");
-        masterDesc.setTextSize(12);
-        masterDesc.setPadding(dp(32), 0, 0, dp(10));
-        listBox.addView(masterDesc);
-
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             boolean lockedOn = enforceLock && (i == 3 || i == 4 || i == 5 || i == 6);
@@ -2621,11 +2639,11 @@ public class MainActivity extends Activity {
             boolean isLogOpt = (i == 1 || i == 2 || i == 11 || i == 12);
             boolean forcedLogOff = isLogOpt && disableAllLogs[0];
             android.widget.CheckBox cb = new android.widget.CheckBox(this);
-            cb.setText(lockedOn ? labels[i] + " [Required — locked ON]"
-                    : lockedOff ? labels[i] + " [Locked OFF for this GPU]"
-                    : forcedLogOff ? labels[i] + " [Disabled by Force disable ALL logging]"
+            cb.setText(lockedOn ? labels[i] + " [Locked ON]"
+                    : lockedOff ? labels[i] + " [Locked OFF]"
+                    : forcedLogOff ? labels[i] + " [Logs OFF]"
                     : labels[i]);
-            cb.setTextSize(14);
+            cb.setTextSize(13.5f);
             cb.setChecked(lockedOn || (!lockedOff && !forcedLogOff && checked[i]));
             checked[i] = cb.isChecked();
             if (lockedOn || lockedOff || forcedLogOff) {
@@ -2641,11 +2659,90 @@ public class MainActivity extends Activity {
                 });
             }
             boxes[i] = cb;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = dp(4);
-            listBox.addView(cb, lp);
         }
+
+        // Section 1: Essential Logging & Safety (always visible)
+        TextView secLog = new TextView(this);
+        secLog.setText("LOGGING & SAFETY");
+        secLog.setTextSize(11);
+        secLog.setTypeface(Typeface.DEFAULT_BOLD);
+        secLog.setTextColor(DIM);
+        secLog.setPadding(dp(2), dp(2), 0, dp(4));
+        listBox.addView(secLog);
+
+        android.widget.CheckBox cbDisableAll = new android.widget.CheckBox(this);
+        cbDisableAll.setText("Force disable ALL logging (zero logs & disables Terminal)");
+        cbDisableAll.setTypeface(Typeface.DEFAULT_BOLD);
+        cbDisableAll.setTextSize(13.5f);
+        cbDisableAll.setChecked(disableAllLogs[0]);
+        listBox.addView(cbDisableAll, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView masterDesc = new TextView(this);
+        masterDesc.setText("Stops all runtime logs and disables the floating Terminal while iOS runs.");
+        masterDesc.setTextSize(11.5f);
+        masterDesc.setTextColor(DIM);
+        masterDesc.setPadding(dp(32), 0, 0, dp(6));
+        listBox.addView(masterDesc);
+
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+        rowLp.topMargin = dp(2);
+        listBox.addView(boxes[12], rowLp); // Safety: Keep & auto-archive crash/reboot logs
+
+        // Section 2 (Dev Mode only): Core #92 A/B testing switches immediately accessible
+        if (devUnlocked) {
+            TextView secCore = new TextView(this);
+            secCore.setText("CORE #92 A/B SWITCHES");
+            secCore.setTextSize(11);
+            secCore.setTypeface(Typeface.DEFAULT_BOLD);
+            secCore.setTextColor(DIM);
+            secCore.setPadding(dp(2), dp(12), 0, dp(4));
+            listBox.addView(secCore);
+            for (int idx : new int[] {1, 2, 3, 4, 5, 6, 0}) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.topMargin = dp(3);
+                listBox.addView(boxes[idx], lp);
+            }
+        }
+
+        // Section 3: Collapsible Advanced / Diagnostic options
+        final int[] advIndices = devUnlocked
+                ? new int[] {7, 8, 9, 10, 11}
+                : new int[] {1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11};
+        final String advBaseTitle = devUnlocked
+                ? "Extra opt-in debug options (" + advIndices.length + ")"
+                : "Advanced & diagnostic options (" + advIndices.length + ")";
+
+        TextView advToggle = new TextView(this);
+        advToggle.setText("▸  " + advBaseTitle);
+        advToggle.setTextSize(13);
+        advToggle.setTypeface(Typeface.DEFAULT_BOLD);
+        advToggle.setTextColor(LINK);
+        advToggle.setPadding(dp(12), dp(10), dp(12), dp(10));
+        android.graphics.drawable.GradientDrawable advBg = new android.graphics.drawable.GradientDrawable();
+        advBg.setColor(0xff19191c);
+        advBg.setCornerRadius(dp(12));
+        advBg.setStroke(Math.max(1, dp(0.75f)), LINE);
+        advToggle.setBackground(advBg);
+        LinearLayout.LayoutParams atp = new LinearLayout.LayoutParams(-1, -2);
+        atp.topMargin = dp(12);
+        listBox.addView(advToggle, atp);
+
+        LinearLayout advBox = new LinearLayout(this);
+        advBox.setOrientation(LinearLayout.VERTICAL);
+        advBox.setVisibility(View.GONE);
+        advBox.setPadding(0, dp(6), 0, 0);
+        for (int idx : advIndices) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(3);
+            advBox.addView(boxes[idx], lp);
+        }
+        listBox.addView(advBox);
+
+        advToggle.setOnClickListener(v -> {
+            boolean open = advBox.getVisibility() != View.VISIBLE;
+            advBox.setVisibility(open ? View.VISIBLE : View.GONE);
+            advToggle.setText((open ? "▾  " : "▸  ") + advBaseTitle);
+        });
 
         cbDisableAll.setOnCheckedChangeListener((btn, isChecked) -> {
             disableAllLogs[0] = isChecked;
@@ -2659,7 +2756,7 @@ public class MainActivity extends Activity {
                     logCb.setChecked(false);
                     logCb.setEnabled(false);
                     logCb.setAlpha(0.55f);
-                    logCb.setText(labels[logIdx] + " [Disabled by Force disable ALL logging]");
+                    logCb.setText(labels[logIdx] + " [Logs OFF]");
                 } else {
                     logCb.setEnabled(true);
                     logCb.setAlpha(1.0f);
@@ -2669,7 +2766,16 @@ public class MainActivity extends Activity {
         });
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setScrollbarFadingEnabled(false);
         scroll.addView(listBox);
+
+        // Wrap scroll + bottom hairline divider so checkboxes never look awkwardly clipped above buttons
+        LinearLayout dialogBody = new LinearLayout(this);
+        dialogBody.setOrientation(LinearLayout.VERTICAL);
+        dialogBody.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        View divider = new View(this);
+        divider.setBackgroundColor(LINE);
+        dialogBody.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f))));
 
         Runnable commitSave = () -> {
             cfg.devUnlockGuards = devUnlocked;
@@ -2703,7 +2809,7 @@ public class MainActivity extends Activity {
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setCustomTitle(titleRow)
-                .setView(scroll)
+                .setView(dialogBody)
                 .setPositiveButton("Save", (d, w) -> {
                     boolean missingGuard = affectedKgsl && devUnlocked
                             && (checked[0] || !checked[3] || !checked[4] || !checked[5] || !checked[6]);
