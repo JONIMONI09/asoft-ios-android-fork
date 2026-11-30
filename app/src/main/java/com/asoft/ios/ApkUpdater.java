@@ -244,19 +244,100 @@ final class ApkUpdater {
         }
     }
 
+    static final String ACTION_STOP_DOWNLOAD = "com.asoft.ios.ACTION_STOP_APK_DOWNLOAD";
+    private static final String NOTE_CHANNEL = "apk_update";
+    private static final int NOTE_ID = 42;
+    private static volatile boolean activeCancelled;
+    private static volatile HttpURLConnection activeConn;
+
+    static final class DownloadStoppedException extends IOException {
+        DownloadStoppedException() {
+            super("Download stopped");
+        }
+    }
+
+    /** Aborts any active APK download immediately and dismisses its notification. */
+    static void requestStopDownload(Context c) {
+        activeCancelled = true;
+        HttpURLConnection conn = activeConn;
+        if (conn != null) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+                // best effort
+            }
+        }
+        clearDownloadNotification(c);
+    }
+
+    /** Posts or updates the ongoing APK download notification with progress bar and ONLY a Stop button (no Resume). */
+    static void postDownloadNotification(Context c, String tag, long done, long total) {
+        if (c == null) {
+            return;
+        }
+        Quiet.run(c, "apk download notification", () -> {
+            android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
+            if (nm == null) {
+                return;
+            }
+            nm.createNotificationChannel(new android.app.NotificationChannel(
+                    NOTE_CHANNEL, "App updates", android.app.NotificationManager.IMPORTANCE_LOW));
+            int pct = total > 0 ? (int) Math.min(100, (done * 100L) / total) : -1;
+            String text = total > 0
+                    ? pct + "% (" + (done >> 20) + " / " + (total >> 20) + " MB)"
+                    : (done >> 20) + " MB downloaded…";
+            android.app.PendingIntent open = android.app.PendingIntent.getActivity(
+                    c, 0,
+                    new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    android.app.PendingIntent.FLAG_IMMUTABLE);
+            android.app.PendingIntent stopPi = android.app.PendingIntent.getBroadcast(
+                    c, 1,
+                    new Intent(ACTION_STOP_DOWNLOAD).setPackage(c.getPackageName()),
+                    android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            android.app.Notification.Builder n = new android.app.Notification.Builder(c, NOTE_CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Downloading ASoftware " + tag)
+                    .setContentText(text)
+                    .setContentIntent(open)
+                    .setOnlyAlertOnce(true)
+                    .setOngoing(true)
+                    .setProgress(100, Math.max(0, pct), pct < 0)
+                    .addAction(new android.app.Notification.Action.Builder(null, "Stop", stopPi).build());
+            nm.notify(NOTE_ID, n.build());
+        });
+    }
+
+    static void clearDownloadNotification(Context c) {
+        if (c == null) {
+            return;
+        }
+        Quiet.run(c, "clear apk download notification", () -> {
+            android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
+            if (nm != null) {
+                nm.cancel(NOTE_ID);
+            }
+        });
+    }
+
     static VerifyResult downloadAndVerify(Context c, ReleaseAsset asset, ProgressCb cb) throws Exception {
+        activeCancelled = false;
         File dir = ShareProvider.dir(c);
         dir.mkdirs();
         File out = new File(dir, APK_FILE_NAME);
         File tmp = new File(dir, APK_FILE_NAME + ".part");
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
 
+        postDownloadNotification(c, asset.tag, 0, asset.sizeBytes);
         HttpURLConnection conn = (HttpURLConnection) new URL(asset.downloadUrl).openConnection();
+        activeConn = conn;
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(15_000);
         conn.setReadTimeout(30_000);
         conn.setRequestProperty("User-Agent", "ASoftware-Android/" + UpdateCheck.version(c));
         try {
+            if (activeCancelled) {
+                throw new DownloadStoppedException();
+            }
             int code = conn.getResponseCode();
             if (code != 200) {
                 throw new IOException("HTTP " + code + " downloading APK");
@@ -271,25 +352,39 @@ final class ApkUpdater {
                 int n;
                 long lastCb = 0;
                 while ((n = in.read(buf)) != -1) {
+                    if (activeCancelled) {
+                        throw new DownloadStoppedException();
+                    }
                     fos.write(buf, 0, n);
                     sha.update(buf, 0, n);
                     done += n;
                     long now = System.currentTimeMillis();
-                    if (cb != null && (now - lastCb >= 200 || done == total)) {
+                    if (now - lastCb >= 300 || done == total) {
                         lastCb = now;
-                        cb.onProgress(done, total);
+                        postDownloadNotification(c, asset.tag, done, total);
+                        if (cb != null) {
+                            cb.onProgress(done, total);
+                        }
                     }
                 }
                 fos.flush();
+            }
+            if (activeCancelled) {
+                throw new DownloadStoppedException();
             }
             if (!tmp.renameTo(out)) {
                 throw new IOException("Could not finalize downloaded APK");
             }
         } catch (Exception e) {
             tmp.delete();
+            if (activeCancelled) {
+                throw new DownloadStoppedException();
+            }
             throw e;
         } finally {
+            activeConn = null;
             conn.disconnect();
+            clearDownloadNotification(c);
         }
 
         String actualSha = hex(sha.digest());
