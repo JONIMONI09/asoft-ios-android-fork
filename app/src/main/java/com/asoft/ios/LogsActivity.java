@@ -201,6 +201,9 @@ public class LogsActivity extends Activity {
         row(dossierGroup, "Diagnostic Dossier (HTML)",
                 "Export interactive offline HTML report to Downloads (search, timeline & charts)",
                 "Export", v -> confirmHtmlExport());
+        row(dossierGroup, "Repair / Reset damaged logs",
+                "Recover or replace F2FS zero-filled (NUL) logs so fresh logs load cleanly",
+                "Repair", v -> repairLogsNow());
         if (recs.isEmpty()) {
             TextView none = text(box, "Nothing went wrong so far: no records.", 15, DIM);
             none.setPadding(dp(4), dp(22), 0, 0);
@@ -244,6 +247,22 @@ public class LogsActivity extends Activity {
                     .setNegativeButton("Cancel", null)
                     .show());
         }
+    }
+
+    private void repairLogsNow() {
+        Toast.makeText(this, "Scanning & repairing logs…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            int fixed = AppLog.repairDamagedLogs(this);
+            runOnUiThread(() -> {
+                if (!isDestroyed()) {
+                    Toast.makeText(this,
+                            fixed > 0 ? "Repaired/reset " + fixed + " F2FS-damaged log(s)"
+                                    : "All logs are healthy (no NUL corruption found)",
+                            Toast.LENGTH_LONG).show();
+                    showList();
+                }
+            });
+        }, "logs-repair").start();
     }
 
     private void confirmHtmlExport() {

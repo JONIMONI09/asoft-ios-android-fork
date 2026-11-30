@@ -107,14 +107,49 @@ final class AppLog {
     }
 
     /**
-     * Arms the hard-reboot log preservation net before spawning QEMU: pre-creates log files, writes
-     * reboot-watch.txt with fsync, and fsyncs files/run/ so F2FS never drops newly created log dentries
-     * on a sudden SoC watchdog reboot.
+     * Scans all active log files in files/run/ and files/log/app.txt and repairs/resets any F2FS NUL-damaged files
+     * so new sessions and Live Terminal always read clean, fresh logs after a phone reboot.
+     */
+    static int repairDamagedLogs(Context c) {
+        if (c == null) {
+            return 0;
+        }
+        File run = Guest.runDir(c);
+        File logDir = dir(c);
+        File[] targets = {
+                new File(run, "app.txt"),
+                new File(run, "serial.txt"),
+                new File(run, "qemu-stderr.txt"),
+                new File(run, "qemu.log"),
+                new File(run, CompatConfig.TRACE_FILE),
+                new File(run, BootDiagnostics.FILE_NAME),
+                new File(run, FreezeWatchdog.FILE_NAME),
+                new File(run, CrashHandler.CRASH_FILE),
+                new File(run, "cmdline.txt"),
+                new File(logDir, "app.txt")
+        };
+        int fixed = 0;
+        for (File f : targets) {
+            if (RunLogs.repairFileIfDamaged(f)) {
+                fixed++;
+            }
+        }
+        if (fixed > 0) {
+            note(c, "logs: repaired/reset " + fixed + " F2FS NUL-damaged log file(s) for fresh logging");
+        }
+        return fixed;
+    }
+
+    /**
+     * Arms the hard-reboot log preservation net before spawning QEMU: repairs any leftover NUL-damaged logs,
+     * pre-creates log files, writes reboot-watch.txt with fsync, and fsyncs files/run/ so F2FS never drops
+     * newly created log dentries on a sudden SoC watchdog reboot.
      */
     static void armRebootWatch(Context c, String configSummary) {
         if (c == null || CompatConfig.liveDisableAllLogging) {
             return;
         }
+        repairDamagedLogs(c);
         File run = Guest.runDir(c);
         run.mkdirs();
         for (String name : new String[] {CompatConfig.TRACE_FILE, "serial.txt", "qemu-stderr.txt", "app.txt"}) {

@@ -11,3 +11,5 @@ app/src/main/assets/helper/
 app/src/main/assets/xnu/
 app/src/main/assets/setup/
 __pycache__/
+# Local CodeGraph index (generated via codegraph init --local-only)
+.codegraph/

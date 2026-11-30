@@ -18,6 +18,7 @@ public class AsoftApp extends Application {
             CompatConfig.load(this);
             PerfConfig.load(this);
             AppLog.archiveRebootLogsIfDirty(this);
+            AppLog.repairDamagedLogs(this);
             AppExit.onStart(this);
             FreezeWatchdog.install(this);
             CrashHandler.install(this);
