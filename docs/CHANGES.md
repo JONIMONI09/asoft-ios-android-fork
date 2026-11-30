@@ -194,6 +194,10 @@
     - **Unified `LogCatalog` (0 Duplicates / 0 Missing Logs):** Consolidated all 4 separate hardcoded log lists across `RunLogs`, `LiveTerminalDialog`, `AppLog.repairDamagedLogs`, and `LogHtmlExporter` into a single `LogCatalog.java` registry — adding previously missing `kgsl-trace.txt.prev` (2 MiB rotated shim trace) and surfacing `last-ui-freeze.txt`, `last-app-crash.txt`, and `touch.txt` consistently everywhere.
     - **Automated Consistency & Cache Tests:** Added `LogCatalogConsistencyTest` (verifies 0 duplicate keys/paths, 100% coverage of every app log file, and delegation to `LogCatalog` across all log consumers) and `ApkUpdaterTest.clearCacheDirRemovesOnlyApkAndPartFiles()`.
     - **Android `fallow` Equivalents (`AGENTS.md`):** Documented `codegraph cycles`/`impact`/`affected`, `jscpd`, Android Lint, PMD/SpotBugs, and `clang-tidy` workflows for AI agents.
+21. **Cleaner 3-Dot OS Menu & Organized `iOS 26 GPU compatibility (#92)` Dialog (`MainActivity.java`):**
+    - **3-Dot (`⋯`) OS Menu:** Removed duplicate `Install an .ipa…` (already directly under `Start`) and redundant `Boot, not from the save` (already inside `Manage saves…`), shortened `Manage saves…`, and grouped destructive actions under **`Reset or remove…`** (clean 2-option chooser separating Factory Reset from full Removal — shrinking the popup from 8 crowded rows to 5 crisp rows).
+    - **`iOS 26 GPU compatibility (#92)` Dialog:** Replaced the long flat 15-checkbox wall with clear sections (**Logging & safety**, green status card in normal mode, **Core #92 A/B switches** in Developer Mode, and a collapsible **`▸ Advanced & diagnostic options`** section), upgraded Developer Mode A/B preset & re-lock buttons to sleek rounded ASoftware dark pills, and added a crisp hairline divider above the bottom action bar to fix mid-checkbox clipping.
+
 
 
 
