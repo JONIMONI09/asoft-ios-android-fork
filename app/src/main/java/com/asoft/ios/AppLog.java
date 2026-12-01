@@ -278,20 +278,51 @@ final class AppLog {
         }
     }
 
+    /** Metadata about a hard-reboot log archive preserved on app startup. */
+    static final class RebootArchive {
+        final File dir;
+        final String name;
+        final String started;
+        final String config;
+        final int copied;
+
+        RebootArchive(File dir, String name, String started, String config, int copied) {
+            this.dir = dir;
+            this.name = name;
+            this.started = started == null ? "" : started;
+            this.config = config == null ? "" : config;
+            this.copied = copied;
+        }
+    }
+
     /**
      * Called once on app startup (AsoftApp.onCreate): if reboot-watch.txt is still present, the device
      * rebooted or the process died hard while QEMU was running. Immediately archives all surviving run
      * logs into a permanent timestamped folder under files/log/reboot-<timestamp>/ so subsequent boots
-     * never overwrite them.
+     * never overwrite them, and returns the archive metadata for AppExit crash reporting.
      */
-    static void archiveRebootLogsIfDirty(Context c) {
+    static RebootArchive archiveRebootLogsIfDirty(Context c) {
         if (c == null || CompatConfig.liveDisableAllLogging) {
-            return;
+            return null;
         }
         File run = Guest.runDir(c);
         File watch = new File(run, REBOOT_WATCH_FILE);
         if (!watch.isFile()) {
-            return;
+            return null;
+        }
+        String started = "";
+        String config = "";
+        try {
+            String watchText = RunLogs.tail(watch, 16_384, StandardCharsets.UTF_8);
+            for (String line : watchText.split("\r?\n")) {
+                if (line.startsWith("started=")) {
+                    started = line.substring("started=".length()).trim();
+                } else if (line.startsWith("config=")) {
+                    config = line.substring("config=".length()).trim();
+                }
+            }
+        } catch (Throwable ignored) {
+            // best effort metadata extraction
         }
         String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(new java.util.Date());
         File logRoot = dir(c);
@@ -339,6 +370,7 @@ final class AppLog {
         if (copied > 0) {
             note(c, "reboot-archive: preserved " + copied + " log file(s) in " + dest.getName());
         }
+        return new RebootArchive(copied > 0 ? dest : null, dest.getName(), started, config, copied);
     }
 
     private static void pruneOldRebootArchives(File logRoot) {

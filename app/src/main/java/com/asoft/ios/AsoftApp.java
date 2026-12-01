@@ -18,9 +18,9 @@ public class AsoftApp extends Application {
             SettingsStore.restoreIfNeeded(this);
             CompatConfig.load(this);
             PerfConfig.load(this);
-            AppLog.archiveRebootLogsIfDirty(this);
+            AppLog.RebootArchive rebootArchive = AppLog.archiveRebootLogsIfDirty(this);
             AppLog.repairDamagedLogs(this);
-            AppExit.onStart(this);
+            AppExit.onStart(this, rebootArchive);
             FreezeWatchdog.install(this);
             CrashHandler.install(this);
             registerComponentCallbacks(new android.content.ComponentCallbacks2() {
