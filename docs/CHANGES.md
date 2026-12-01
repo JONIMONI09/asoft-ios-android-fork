@@ -235,6 +235,10 @@
 30. **Fast, Disk-Safe "Turning iOS off" Shutdown (`Guest.java`):**
     - Tightened iOS 26 `GuestConsole.run("sync", ...)` timeouts from `45 s / 45 s` to `4 s` answer / `12 s` total (falling back cleanly to `setDirty(true)` if the guest shell is unresponsive or still booting).
     - Replaced the 30-second post-`quit` dead wait (plus duplicate 30-second `stopAndWait()` fallback) when `reims` hangs in GPU teardown after QMP `stop` has already flushed all qcow2 L2/refcount tables: waits `2.5 s` for clean exit, then force-closes QEMU cleanly (`~2–5 s` total instead of `36–90 s`), and skips redundant `Render.terminate()` loops in `stopAndWait()` when QEMU is already gone.
+31. **Streamlined Updates Menu with Active Branch Display, Submenus & `?` Guide (`MainActivity.java`):**
+    - Slimmed the top-level **Updates** dialog (`showUpdateDialog()`) to show the active channel & branch (`Branch: work-ci-branch` / `Branch: main` with green status dot and `Change ›`), primary action (`Check & download now` or `Install downloaded update`), `View What's New`, `More update options ›`, and a `?` Help Guide button (`showUpdatesHelpDialog()`).
+    - Moved channel selection (`showUpdateChannelDialog()`) and extra preferences (`showUpdateOptionsDialog()`: `Show What's New after updates` toggle, `Open GitHub releases`, and cached APK deletion) into clean dark-card submenus with Back navigation.
+
 
 
 
