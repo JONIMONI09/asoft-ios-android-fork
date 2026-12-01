@@ -258,6 +258,10 @@
 37. **Show Only Existing Logs & Matching `No logs available` Empty-State Card (`LogsActivity.java`):**
     - Stopped showing missing/deleted `app.txt` (which previously caused `ENOENT (No such file or directory)` after tapping **Delete all logs**). `LogsActivity` now lists only log files and sections that actually exist on disk.
     - When no logs, crash records, or archives exist, displays the same sleek dark empty-state card as the Logging-OFF state, adapted to **`No logs available`**, and guards `APP_LOG` viewing against missing files.
+38. **F2FS-Authoritative Settings Persistence & Complete Reboot Crash Records (`SettingsStore.java`, `AsoftApp.java`, `AppExit.java`, `LogsActivity.java`, `MainActivity.java`):**
+    - **F2FS-Safe Settings Authority (`SettingsStore`, `LogsActivity`, `MainActivity`):** Added `AppLog.fsyncDir()` after renaming `asoft-settings.properties` and a `_saved_at` timestamp comparison in `restoreIfNeeded()` so newer fsynced settings always override stale/rolled-back `SharedPreferences` after a hard reboot. `Save settings` in `LogsActivity` now explicitly commits all 7 live `Switch` states, and selecting `Stock 0.1.7` preserves the user's logging toggles.
+    - **Repair-Before-Archive & Richer Reboot Records (`AsoftApp`, `AppExit`):** Runs `AppLog.repairDamagedLogs()` *before* `archiveRebootLogsIfDirty()` so recovered readable log text is preserved and attached to `recordDeviceReboot()` (including archived `app.txt`, `boot-diagnostics.txt`, `cmdline.txt`, and a clear explanation of why hardware kernel freezes have no JVM stacktrace).
+
 
 
 

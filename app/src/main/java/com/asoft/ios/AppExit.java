@@ -550,6 +550,7 @@ final class AppExit {
         if (archive != null && archive.copied > 0) {
             h.put("reboot archive", archive.name + " (" + archive.copied + " file(s))");
         }
+        h.put("stacktrace", "none (hardware kernel freeze / SoC watchdog reboot — Android kernel froze before the JVM could throw a Java exception; enable O_SYNC + KGSL trace in Settings > Logs for full pre-freeze GPU lines)");
         h.put("app", CrashReport.appVersion(c));
         h.put("phone", CrashReport.phone());
         h.put("memory now", CrashReport.memInfo());
@@ -567,12 +568,32 @@ final class AppExit {
         if (serialFile != null) {
             s.put("the guest's console (serial.txt)", CrashReport.tail(serialFile, 100));
         }
+        File bootDiag = pickLog(archive, run, BootDiagnostics.FILE_NAME);
+        if (bootDiag != null) {
+            s.put("boot diagnostics", CrashReport.tail(bootDiag, 80));
+        }
+        File cmdlineFile = pickLog(archive, run, "cmdline.txt");
+        if (cmdlineFile != null) {
+            s.put("QEMU command line", CrashReport.tail(cmdlineFile, 20));
+        }
         File uiFreeze = new File(run, FreezeWatchdog.FILE_NAME);
         if (uiFreeze.isFile()) {
             s.put("UI freeze snapshot", CrashReport.tail(uiFreeze, 80));
         }
-        long logAt = old == null ? -1 : logAt(old);
-        s.put("app log of that run", CrashReport.appLog(c, logAt, logEnd, 150));
+        File archivedAppLog = (archive != null && archive.dir != null) ? new File(archive.dir, "app.txt") : null;
+        if (archivedAppLog != null && archivedAppLog.isFile() && archivedAppLog.length() > 0) {
+            s.put("app log of that run", CrashReport.tail(archivedAppLog, 150));
+        } else {
+            long logAt = old == null ? -1 : logAt(old);
+            List<String> appLines = CrashReport.appLog(c, logAt, logEnd, 150);
+            if (appLines.size() <= 2) {
+                File runAppLog = new File(run, "app.txt");
+                if (runAppLog.isFile() && runAppLog.length() > 0) {
+                    appLines = CrashReport.tail(runAppLog, 150);
+                }
+            }
+            s.put("app log of that run", appLines);
+        }
 
         String id = CrashReport.write(c, CrashReport.APP, "reboot-" + oldPidOf(old),
                 System.currentTimeMillis(), h, s, "last-app-exit.txt", true);

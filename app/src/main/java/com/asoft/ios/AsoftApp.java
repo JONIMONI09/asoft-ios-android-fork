@@ -18,8 +18,8 @@ public class AsoftApp extends Application {
             SettingsStore.restoreIfNeeded(this);
             CompatConfig.load(this);
             PerfConfig.load(this);
-            AppLog.RebootArchive rebootArchive = AppLog.archiveRebootLogsIfDirty(this);
             AppLog.repairDamagedLogs(this);
+            AppLog.RebootArchive rebootArchive = AppLog.archiveRebootLogsIfDirty(this);
             AppExit.onStart(this, rebootArchive);
             FreezeWatchdog.install(this);
             CrashHandler.install(this);
