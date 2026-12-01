@@ -470,14 +470,30 @@ public class LogsActivity extends Activity {
             }
         }
 
+        boolean hasAppLog = appLogFile != null && appLogFile.isFile() && appLog > 0;
+        boolean hasGpu = gpu != null && gpu.ran;
+        int archiveTotal = archivedLogs.size() + recs.size();
+        boolean anyLogsPresent = hasAppLog || hasGpu || !recs.isEmpty() || !activeLogs.isEmpty() || archiveTotal > 0;
+
+        if (!anyLogsPresent) {
+            LinearLayout emptyCard = group(20);
+            LinearLayout pad = new LinearLayout(this);
+            pad.setOrientation(LinearLayout.VERTICAL);
+            pad.setPadding(dp(18), dp(20), dp(18), dp(20));
+            TextView emptyTitle = text(pad, "No logs available", 17, TEXT);
+            emptyTitle.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            TextView emptyBody = text(pad,
+                    "There are currently no stored logs, crash records, or archived sessions.\n"
+                            + "New logs will appear here automatically while logging is enabled.",
+                    13.5f, DIM);
+            emptyBody.setPadding(0, dp(6), 0, 0);
+            emptyCard.addView(pad);
+            return;
+        }
+
         // Section 2: Recent Crash Records (up to 5 on main screen; all searchable in Archive)
         final int maxMainRecs = 5;
-        if (recs.isEmpty()) {
-            TextView none = text(box, loggingOff
-                    ? "Logging is off — no crash records are being collected."
-                    : "Nothing went wrong so far: no crash records.", 14.5f, DIM);
-            none.setPadding(dp(4), dp(20), 0, 0);
-        } else {
+        if (!recs.isEmpty()) {
             TextView rh = text(box, "Recent crash records", 13, DIM);
             rh.setTypeface(MEDIUM);
             rh.setPadding(dp(18), dp(24), dp(18), dp(8));
@@ -492,15 +508,19 @@ public class LogsActivity extends Activity {
             }
         }
 
-        // Section 3: App's own logs (app.txt appears ONLY here — zero duplication)
-        TextView h = text(box, "The app's own logs", 13, DIM);
-        h.setTypeface(MEDIUM);
-        h.setPadding(dp(18), dp(24), dp(18), dp(8));
-        LinearLayout g = group(0);
-        row(g, "App log", "What the app decided and why: starts, saves, setups",
-                appLog > 0 ? size(appLog) : (loggingOff ? "off" : "empty"), v -> open(APP_LOG));
-        if (gpu != null && gpu.ran) {
-            row(g, "GPU check", gpu.summary, gpu.pass ? "passed" : "not passed", v -> open(GPU));
+        // Section 3: App's own logs (only entries that actually exist on disk — zero ENOENT or duplication)
+        if (hasAppLog || hasGpu) {
+            TextView h = text(box, "The app's own logs", 13, DIM);
+            h.setTypeface(MEDIUM);
+            h.setPadding(dp(18), dp(24), dp(18), dp(8));
+            LinearLayout g = group(0);
+            if (hasAppLog) {
+                row(g, "App log", "What the app decided and why: starts, saves, setups",
+                        size(appLog), v -> open(APP_LOG));
+            }
+            if (hasGpu) {
+                row(g, "GPU check", gpu.summary, gpu.pass ? "passed" : "not passed", v -> open(GPU));
+            }
         }
 
         // Section 4: Active system logs (current session only, zero duplicates)
@@ -515,7 +535,6 @@ public class LogsActivity extends Activity {
         }
 
         // Section 5: Searchable Log Archive (Reboot archives, Previous runs, Setup slices, and all Crash records)
-        int archiveTotal = archivedLogs.size() + recs.size();
         if (archiveTotal > 0) {
             TextView ah = text(box, "Archive", 13, DIM);
             ah.setTypeface(MEDIUM);
@@ -1088,7 +1107,10 @@ public class LogsActivity extends Activity {
             } else if (APP_LOG.equals(item)) {
                 s.title = "App log";
                 s.meta = "Its newest part: what the app decided and why (starts, saves, setups, the helper VM).";
-                s.text = CrashText.scrub(CrashReport.tailText(new File(Guest.runDir(this), "app.txt"), APP_LOG_BYTES), pre);
+                File appFile = new File(Guest.runDir(this), "app.txt");
+                s.text = (!appFile.isFile() || appFile.length() == 0)
+                        ? "No app log recorded yet."
+                        : CrashText.scrub(CrashReport.tailText(appFile, APP_LOG_BYTES), pre);
             } else if (item.startsWith(RUN)) {
                 s.run = RunLogs.find(this, item.substring(RUN.length()));
                 if (s.run != null) {
