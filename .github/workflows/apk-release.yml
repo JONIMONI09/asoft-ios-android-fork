@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  models: read
 
 jobs:
   build-apk:
@@ -15,6 +16,8 @@ jobs:
     steps:
       - name: Checkout work-ci-branch
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
 
       - name: Setup JDK 21
         uses: actions/setup-java@v4
@@ -76,6 +79,16 @@ jobs:
                           shutil.copyfileobj(s, o)
           PY
 
+      - name: Generate & critique release notes (Writer + Critic AI)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 -m unittest discover -s tools -p 'test_*.py' -v
+          python3 tools/generate_release_notes.py \
+            --version "v0.1.7-advanced-${{ github.run_number }}" \
+            --out app/src/main/assets/whats_new.txt
+          cat app/src/main/assets/whats_new.txt
+
       - name: Run unit tests & build signed debug APK
         run: |
           cat > /tmp/mirror.init.gradle <<'EOF'
@@ -115,5 +128,5 @@ jobs:
             --target "$HEAD_SHA" \
             --prerelease \
             --title "0.1.7 Advanced Test APK #$GITHUB_RUN_NUMBER ($SHORT_SHA)" \
-            --notes "Signed debug APK built from work-ci-branch ($SHORT_SHA). Includes kgsl_shim.c deadlock fix, passive BootDiagnostics, ? Help dialog, PR #371 review fixes, and untouched upstream Wireless Debugging pairing." \
+            --notes-file app/src/main/assets/whats_new.txt \
             ASoftware-iOS-Android-0.1.7-ux-stability-debug.apk
