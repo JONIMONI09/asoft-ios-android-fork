@@ -314,6 +314,27 @@ public class LogsActivity extends Activity {
                     CompatConfig.save(this, c2);
                 });
 
+        TextView saveBtn = new TextView(this);
+        saveBtn.setText("Save settings");
+        saveBtn.setTextSize(14.5f);
+        saveBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        saveBtn.setTextColor(0xffffffff);
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setPadding(dp(16), dp(12), dp(16), dp(12));
+        GradientDrawable saveBg = new GradientDrawable();
+        saveBg.setColor(0xff0a84ff);
+        saveBg.setCornerRadius(dp(14));
+        saveBtn.setBackground(saveBg);
+        saveBtn.setOnClickListener(v -> {
+            CompatConfig.save(this, CompatConfig.load(this));
+            PerfConfig.save(this, PerfConfig.load(this));
+            SettingsStore.saveAll(this);
+            Toast.makeText(this, "Settings saved (preserved across updates & device reboots)", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(-1, -2);
+        sblp.topMargin = dp(12);
+        box.addView(saveBtn, sblp);
+
         // Card 2: Tools & Maintenance (no "(HTML)" clutter in titles)
         TextView tHead = text(box, "Tools & maintenance", 13, DIM);
         tHead.setTypeface(MEDIUM);

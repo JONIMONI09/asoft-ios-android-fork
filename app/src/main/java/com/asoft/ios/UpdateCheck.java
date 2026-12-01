@@ -86,6 +86,7 @@ final class UpdateCheck {
 
     static void setEnabled(Context c, boolean on) {
         prefs(c).edit().putBoolean("check", on).commit();
+        SettingsStore.saveAll(c);
         lastAsked = 0;
         if (!on) {
             clearUpdateNotification(c);
@@ -98,6 +99,7 @@ final class UpdateCheck {
 
     static void setShowWhatsNewEnabled(Context c, boolean on) {
         prefs(c).edit().putBoolean("show_whats_new", on).commit();
+        SettingsStore.saveAll(c);
     }
 
     /** Reads CI-generated release notes bundled in assets/whats_new.txt, or returns empty string if absent. */
@@ -150,6 +152,7 @@ final class UpdateCheck {
         prefs(c).edit().putBoolean("fork_channel", fork)
                 .remove("cached_tag").remove("cached_text").remove("cached_level").remove("notified_tag")
                 .commit();
+        SettingsStore.saveAll(c);
         latest = null;
         lastAsked = 0;
         clearUpdateNotification(c);

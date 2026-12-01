@@ -132,6 +132,7 @@ final class PerfConfig {
                 .putBoolean("logInteractionTiming", p.logInteractionTiming)
                 .commit();
         applyLive(p);
+        SettingsStore.saveAll(c);
     }
 
     static void applyLive(PerfConfig p) {

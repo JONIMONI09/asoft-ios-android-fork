@@ -269,10 +269,8 @@ final class CompatConfig {
             }
             FreezeWatchdog.install(c);
         }
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        SharedPreferences.Editor ed = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_VANILLA_FALLBACK, safe.vanillaFallback)
-                .putBoolean(KEY_KGSL_TRACE, safe.kgslTrace)
-                .putBoolean(KEY_SYNC_LOGGING, safe.syncLogging)
                 .putBoolean(KEY_MULTI_VMA_BOUNCE, safe.multiVmaBounce)
                 .putBoolean(KEY_KGSL_CACHE_SYNC, safe.kgslCacheSync)
                 .putBoolean(KEY_FEATURE_GUARD, safe.featureGuard)
@@ -281,11 +279,17 @@ final class CompatConfig {
                 .putBoolean(KEY_ALL_HOST_BOUNCE, safe.allHostBounce)
                 .putBoolean(KEY_IMPORT_THREAD_ALWAYS, safe.importThreadAlways)
                 .putBoolean(KEY_TU_DEBUG_SAFE, safe.tuDebugSafe)
-                .putBoolean(KEY_VERBOSE_ENGINE_LOGS, safe.verboseEngineLogs)
                 .putBoolean(KEY_DISABLE_ALL_LOGGING, safe.disableAllLogging)
-                .putBoolean(KEY_KEEP_CRASH_LOGS, safe.keepCrashLogs)
-                .putBoolean(KEY_DEV_UNLOCK_GUARDS, safe.devUnlockGuards)
-                .commit();
+                .putBoolean(KEY_DEV_UNLOCK_GUARDS, safe.devUnlockGuards);
+        // Preserve individual logging preferences while master logging is OFF so re-enabling restores them
+        if (!safe.disableAllLogging) {
+            ed.putBoolean(KEY_KGSL_TRACE, safe.kgslTrace)
+                    .putBoolean(KEY_SYNC_LOGGING, safe.syncLogging)
+                    .putBoolean(KEY_VERBOSE_ENGINE_LOGS, safe.verboseEngineLogs)
+                    .putBoolean(KEY_KEEP_CRASH_LOGS, safe.keepCrashLogs);
+        }
+        ed.commit();
+        SettingsStore.saveAll(c);
     }
 
     /**
@@ -316,9 +320,6 @@ final class CompatConfig {
         }
         Config cfg = load(c).copy();
         cfg.disableAllLogging = disabled;
-        if (!disabled) {
-            cfg.keepCrashLogs = true;
-        }
         save(c, cfg);
         PerfConfig.applyLive(PerfConfig.load(c));
     }
@@ -337,6 +338,7 @@ final class CompatConfig {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_GPU_PROMPT_HANDLED, true)
                 .commit();
+        SettingsStore.saveAll(c);
     }
 
     static void setCompatRunActive(boolean active) {
