@@ -398,6 +398,40 @@ public class LogsActivity extends Activity {
                 "Diagnostic switches, offline HTML dossier, health check & delete all logs",
                 "", v -> open(MANAGE));
 
+        if (loggingOff) {
+            LinearLayout offCard = group(20);
+            LinearLayout pad = new LinearLayout(this);
+            pad.setOrientation(LinearLayout.VERTICAL);
+            pad.setPadding(dp(18), dp(20), dp(18), dp(20));
+            TextView offTitle = text(pad, "Logging is turned off", 17, TEXT);
+            offTitle.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            TextView offBody = text(pad,
+                    "All log entries and crash records are hidden while logging is disabled.\n"
+                            + "Turn \"Enable logging\" back on above (or in Extra logging & tools) to record and view logs.",
+                    13.5f, DIM);
+            offBody.setPadding(0, dp(6), 0, dp(14));
+            TextView turnOn = new TextView(this);
+            turnOn.setText("Turn logging ON");
+            turnOn.setTextSize(14);
+            turnOn.setTypeface(Typeface.DEFAULT_BOLD);
+            turnOn.setTextColor(0xff0a84ff);
+            turnOn.setGravity(Gravity.CENTER);
+            turnOn.setPadding(dp(16), dp(11), dp(16), dp(11));
+            GradientDrawable btnBg = new GradientDrawable();
+            btnBg.setColor(0x220a84ff);
+            btnBg.setCornerRadius(dp(12));
+            btnBg.setStroke(Math.max(1, dp(0.75f)), 0x660a84ff);
+            turnOn.setBackground(btnBg);
+            turnOn.setOnClickListener(v -> {
+                CompatConfig.setAllLoggingDisabled(this, false);
+                Toast.makeText(this, "Logging enabled", Toast.LENGTH_SHORT).show();
+                showList();
+            });
+            pad.addView(turnOn, new LinearLayout.LayoutParams(-1, -2));
+            offCard.addView(pad);
+            return;
+        }
+
         // Deduplicate RunLogs by canonical path and separate active vs archived logs
         java.util.Set<String> seenPaths = new java.util.HashSet<>();
         seenPaths.add(canonicalKey(appLogFile)); // app.txt is already shown once under "The app's own logs"
