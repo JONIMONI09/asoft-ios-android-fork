@@ -1069,44 +1069,64 @@ public class MainActivity extends Activity {
         final PerfConfig cur = PerfConfig.load(this);
         final String fastCores = CpuPlan.fastCores();
         final String name = systemName(os);
+        final boolean isIos26 = (os == Guest.IOS26);
 
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(8));
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(22), dp(18), dp(18), dp(8));
+        TextView titleTxt = new TextView(this);
+        titleTxt.setText("Advanced performance — " + name);
+        titleTxt.setTextSize(18);
+        titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTxt.setTextColor(0xfff2f2f7);
+        titleRow.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView intro = new TextView(this);
-        intro.setText("Tune QEMU CPU, JIT cache, disk I/O, host display polling, and touch swipe pacing for "
-                + name + ".\n"
-                + (fastCores.isEmpty()
-                        ? "Host fast cores: not reported by kernel."
-                        : "Detected fast host CPU cores: " + fastCores + ".")
-                + "\n\nScope tags:\n"
-                + "• [Live] applies immediately (no restart needed).\n"
-                + "• [Next start] applies on the next start (including resuming a save).\n"
-                + "• [Next cold boot] applies on a fresh boot (saves keep their saved vCPUs).");
-        intro.setTextSize(13);
-        intro.setPadding(0, 0, 0, dp(12));
-        box.addView(intro);
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(dp(18), dp(6), dp(18), dp(16));
 
-        // Quick preset buttons
-        LinearLayout presets = new LinearLayout(this);
-        presets.setOrientation(LinearLayout.HORIZONTAL);
-        android.widget.Button btnBalanced = new android.widget.Button(this);
-        btnBalanced.setText("Balanced Fast");
-        btnBalanced.setAllCaps(false);
-        android.widget.Button btnGaming = new android.widget.Button(this);
-        btnGaming.setText("Max Gaming");
-        btnGaming.setAllCaps(false);
-        android.widget.Button btnStock = new android.widget.Button(this);
-        btnStock.setText("Stock Defaults");
-        btnStock.setAllCaps(false);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        presets.addView(btnBalanced, plp);
-        presets.addView(btnGaming, plp);
-        presets.addView(btnStock, plp);
-        box.addView(presets);
+        if (!fastCores.isEmpty()) {
+            TextView coreHint = new TextView(this);
+            coreHint.setText("Detected fast host CPU cores: " + fastCores);
+            coreHint.setTextSize(12);
+            coreHint.setTextColor(0xffa1a1aa);
+            coreHint.setPadding(dp(4), 0, dp(4), dp(10));
+            listBox.addView(coreHint);
+        }
 
-        // 1. vCPU Count [Next cold boot]
+        // Segmented dark pill preset bar
+        LinearLayout presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] pNames = {"Balanced Fast", "Max Gaming", "Stock"};
+        TextView[] pBtns = new TextView[3];
+        for (int pi = 0; pi < 3; pi++) {
+            TextView pb = new TextView(this);
+            pb.setText(pNames[pi]);
+            pb.setTextSize(12);
+            pb.setTypeface(Typeface.DEFAULT_BOLD);
+            pb.setTextColor(0xfff2f2f7);
+            pb.setGravity(Gravity.CENTER);
+            pb.setMinimumHeight(dp(44));
+            pb.setPadding(dp(6), dp(10), dp(6), dp(10));
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xff1e1e23);
+            bg.setCornerRadius(dp(11));
+            bg.setStroke(Math.max(1, dp(0.75f)), 0xff34343c);
+            pb.setBackground(bg);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (pi > 0) plp.leftMargin = dp(6);
+            presetRow.addView(pb, plp);
+            pBtns[pi] = pb;
+        }
+        LinearLayout.LayoutParams prlp = new LinearLayout.LayoutParams(-1, -2);
+        prlp.bottomMargin = dp(6);
+        listBox.addView(presetRow, prlp);
+
+        // Card 1: CPU & Execution
+        addCompatSectionHeader(listBox, "CPU & EXECUTION", 10);
+        LinearLayout cpuCard = makeCompatCard(0xff19191c, 0xff26262a);
+
         final int[] vcpuVals = {0, 2, 4, 6, 8};
         final String[] vcpuLabels = {
                 "Auto (4 vCPUs — default)",
@@ -1115,153 +1135,167 @@ public class MainActivity extends Activity {
                 "6 vCPUs (matches 6 fast cores)",
                 "8 vCPUs (experimental, high heat)"
         };
-        android.widget.Spinner spVcpus = addPerfSpinner(box,
-                "vCPU Count [Next cold boot]",
-                "Number of virtual CPU cores exposed to the guest. Saved states always resume with the vCPU count they were saved with (just like RAM).",
-                vcpuLabels, indexOf(vcpuVals, cur.vcpus));
+        android.widget.Spinner spVcpus = addPerfCardSpinner(cpuCard, false,
+                "vCPU count", "Virtual cores exposed to the guest. Saves keep their saved count.",
+                "COLD BOOT", 0xffffc078, vcpuLabels, indexOf(vcpuVals, cur.vcpus));
 
-        // 2. Pin vCPUs & EL0 Stubs to Fast Cores [Next start]
-        android.widget.CheckBox cbPinFast = addPerfCheck(box,
-                "Pin vCPUs & Native-EL0 stubs to fast cores [Next start]",
+        android.widget.Switch swPinFast = addPerfCardSwitch(cpuCard, true,
+                "Pin to fast cores",
                 fastCores.isEmpty()
-                        ? "Keeps QEMU vCPU threads and EL0 JIT stubs off slow efficiency cores when cpu_capacity is reported."
-                        : "Pins QEMU vCPU threads and EL0 JIT stubs to fast cores (" + fastCores + "), avoiding slow efficiency cores.",
-                cur.pinFastCores);
+                        ? "Keeps QEMU vCPU threads and JIT stubs off efficiency cores."
+                        : "Pins QEMU vCPU threads and JIT stubs to fast cores (" + fastCores + ").",
+                "NEXT START", 0xff7cb8ff, cur.pinFastCores);
 
-        // 3. TCG Translation Block Cache (tb-size) [Next start]
         final int[] tbVals = {512, 768, 1024, 1536};
         final String[] tbLabels = {
                 "512 MiB (low RAM phones)",
                 "768 MiB (default)",
                 "1024 MiB (fewer JIT flushes)",
-                "1536 MiB (max JIT cache — 12–16 GB RAM)"
+                "1536 MiB (max cache — 12–16 GB RAM)"
         };
-        android.widget.Spinner spTb = addPerfSpinner(box,
-                "QEMU TCG JIT Cache (tb-size) [Next start]",
-                "Larger JIT translation cache reduces code recompilation stutters during SpringBoard swipes and app launches, at the cost of extra host RAM.",
-                tbLabels, indexOf(tbVals, cur.tbSizeMiB));
+        android.widget.Spinner spTb = addPerfCardSpinner(cpuCard, true,
+                "JIT translation cache", "Larger cache reduces recompilation stutters using more host RAM.",
+                "NEXT START", 0xff7cb8ff, tbLabels, indexOf(tbVals, cur.tbSizeMiB));
 
-        // 4. Dedicated Disk I/O Thread [Next start]
-        android.widget.CheckBox cbIoThread = addPerfCheck(box,
-                "Dedicated disk I/O thread (virtio-blk iothread) [Next start]",
-                "Moves disk reads/writes onto QEMU's dedicated iothread off the main event loop and BQL, reducing UI/touch hitches during storage activity.",
-                cur.diskIoThread);
-
-        // 5. Writeback Disk Cache [Next start]
-        android.widget.CheckBox cbWriteback = addPerfCheck(box,
-                "Writeback disk cache (cache=writeback) [Next start]",
-                "Uses host RAM page cache instead of O_DIRECT (cache=none) for faster burst disk reads/writes. Recommended only on 12–16 GB RAM devices; always use Save and close or Turn off cleanly.",
-                cur.diskWriteback);
-
-        // 6. Native-EL0 Stub Pool [Next start]
         final int[] stubVals = {24, 32, 48};
         final String[] stubLabels = {
                 "24 stubs (default)",
                 "32 stubs (fewer evictions)",
                 "48 stubs (heavy multitasking)"
         };
-        android.widget.Spinner spStubs = addPerfSpinner(box,
-                "Native-EL0 Stub Pool (iOS 26) [Next start]",
-                "Number of native ARM64 user-space execution stubs kept warm. More stubs reduce eviction stalls when switching between SpringBoard and apps.",
-                stubLabels, indexOf(stubVals, cur.el0Stubs));
-
-        // 7. Native-EL0 Startup Delay [Next start]
         final int[] delayVals = {20000, 10000, 5000};
         final String[] delayLabels = {
                 "20 s (default — safest early boot)",
                 "10 s (faster early boot)",
                 "5 s (aggressive — test carefully)"
         };
-        android.widget.Spinner spDelay = addPerfSpinner(box,
-                "Native-EL0 Startup Delay (iOS 26) [Next start]",
-                "How long after cold boot before native ARM64 user-space execution engages (ASOFT_NATIVE_EL0_DELAY_MS). Shorter values speed up late boot.",
-                delayLabels, indexOf(delayVals, cur.el0DelayMs));
+        final android.widget.Spinner spStubs = isIos26 ? addPerfCardSpinner(cpuCard, true,
+                "Native-EL0 stub pool", "Warm native ARM64 user-space stubs for smoother multitasking.",
+                "NEXT START", 0xff7cb8ff, stubLabels, indexOf(stubVals, cur.el0Stubs)) : null;
+        final android.widget.Spinner spDelay = isIos26 ? addPerfCardSpinner(cpuCard, true,
+                "Native-EL0 startup delay", "Wait time after cold boot before native ARM64 execution engages.",
+                "NEXT START", 0xff7cb8ff, delayLabels, indexOf(delayVals, cur.el0DelayMs)) : null;
+        listBox.addView(cpuCard);
 
-        // 8. Host Display Frame Cap [Live]
+        // Card 2: Storage
+        addCompatSectionHeader(listBox, "STORAGE", 14);
+        LinearLayout storageCard = makeCompatCard(0xff19191c, 0xff26262a);
+        android.widget.Switch swIoThread = addPerfCardSwitch(storageCard, false,
+                "Dedicated disk I/O thread", "Moves disk I/O off QEMU's main loop to reduce UI hitches.",
+                "NEXT START", 0xff7cb8ff, cur.diskIoThread);
+        android.widget.Switch swWriteback = addPerfCardSwitch(storageCard, true,
+                "Writeback disk cache", "Faster burst I/O using host RAM (12–16 GB RAM; always shut down cleanly).",
+                "CAUTION", 0xffffc078, cur.diskWriteback);
+        listBox.addView(storageCard);
+
+        // Card 3: Display & Touch
+        addCompatSectionHeader(listBox, "DISPLAY & TOUCH", 14);
+        LinearLayout dispCard = makeCompatCard(0xff19191c, 0xff26262a);
         final int[] fpsVals = {0, 60, 30};
         final String[] fpsLabels = {
                 "Auto (native display Hz — default)",
-                "60 FPS cap (recommended for 120/144 Hz screens)",
-                "30 FPS cap (lowest CPU/heat overhead)"
+                "60 FPS cap (recommended for 120/144 Hz)",
+                "30 FPS cap (lowest CPU/heat)"
         };
-        android.widget.Spinner spFps = addPerfSpinner(box,
-                "Host Display Frame Poll Cap [Live]",
-                "Limits how often Android polls and uploads the guest framebuffer. Capping at 60 FPS on 120–144 Hz gaming displays saves host CPU and reduces heat.",
-                fpsLabels, indexOf(fpsVals, cur.frameCapFps));
+        android.widget.Spinner spFps = addPerfCardSpinner(dispCard, false,
+                "Display frame cap", "Limits host framebuffer uploads to save CPU and heat on high-Hz screens.",
+                "LIVE", 0xff6be38a, fpsLabels, indexOf(fpsVals, cur.frameCapFps));
 
-        // 9. Touch Swipe Pacing [Live]
         final int[] touchVals = {PerfConfig.TOUCH_BALANCED, PerfConfig.TOUCH_RESPONSIVE, PerfConfig.TOUCH_LOW_OVERHEAD};
         final String[] touchLabels = {
                 "Balanced (16 / 66 ms — default)",
                 "Responsive (8 / 33 ms — snappier swipes)",
-                "Low-overhead (33 / 100 ms — anti-stutter under heavy load)"
+                "Low-overhead (33 / 100 ms — anti-stutter)"
         };
-        android.widget.Spinner spTouch = addPerfSpinner(box,
-                "Touch Swipe Pacing [Live]",
-                "Controls how quickly finger-move events are sent over QMP during swipes. Responsive reduces swipe delay; Low-overhead helps if swipes freeze under heavy CPU load.",
-                touchLabels, indexOf(touchVals, cur.touchPacing));
+        android.widget.Spinner spTouch = addPerfCardSpinner(dispCard, true,
+                "Touch swipe pacing", "Controls how quickly finger-move events are sent during swipes.",
+                "LIVE", 0xff6be38a, touchLabels, indexOf(touchVals, cur.touchPacing));
+        listBox.addView(dispCard);
 
-        // 10. Log Tap & Swipe Timing [Live]
-        final boolean allLogsForcedOff = CompatConfig.load(this).disableAllLogging;
-        android.widget.CheckBox cbLogTiming = addPerfCheck(box,
-                allLogsForcedOff
-                        ? "Log tap & swipe response times [Disabled by Force disable ALL logging]"
-                        : "Log tap & swipe response times [Live]",
-                allLogsForcedOff
-                        ? "Locked OFF because \"Force disable ALL logging\" is enabled in Settings > iOS 26 GPU compatibility (#92)."
-                        : "Records tap-to-frame latency (ms) and swipe FPS into app.txt so you can measure improvements live in the floating Terminal.",
-                !allLogsForcedOff && cur.logInteractionTiming);
-        if (allLogsForcedOff) {
-            cbLogTiming.setEnabled(false);
-            cbLogTiming.setAlpha(0.55f);
-        }
+        // Footer link card: Logging & tap-timing moved cleanly to Logs > Extra logging & tools
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        LinearLayout logLinkCard = makeCompatCard(0xff19191c, 0xff26262a);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
+        llp.topMargin = dp(14);
+        LinearLayout linkRow = new LinearLayout(this);
+        linkRow.setOrientation(LinearLayout.HORIZONTAL);
+        linkRow.setGravity(Gravity.CENTER_VERTICAL);
+        linkRow.setMinimumHeight(dp(50));
+        linkRow.setPadding(dp(14), dp(11), dp(14), dp(11));
+        TextView linkLabel = new TextView(this);
+        linkLabel.setText("Logging & tap-timing");
+        linkLabel.setTextSize(13.5f);
+        linkLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        linkLabel.setTextColor(0xfff2f2f7);
+        linkRow.addView(linkLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView linkAction = new TextView(this);
+        linkAction.setText("Manage in Logs ›");
+        linkAction.setTextSize(13);
+        linkAction.setTextColor(LINK);
+        linkRow.addView(linkAction);
+        linkRow.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            startActivity(new Intent(this, LogsActivity.class).putExtra(LogsActivity.EXTRA_ITEM, LogsActivity.MANAGE));
+        });
+        logLinkCard.addView(linkRow);
+        listBox.addView(logLinkCard, llp);
 
         Runnable syncUi = () -> {
             spVcpus.setSelection(indexOf(vcpuVals, cur.vcpus));
-            cbPinFast.setChecked(cur.pinFastCores);
+            swPinFast.setChecked(cur.pinFastCores);
             spTb.setSelection(indexOf(tbVals, cur.tbSizeMiB));
-            cbIoThread.setChecked(cur.diskIoThread);
-            cbWriteback.setChecked(cur.diskWriteback);
-            spStubs.setSelection(indexOf(stubVals, cur.el0Stubs));
-            spDelay.setSelection(indexOf(delayVals, cur.el0DelayMs));
+            swIoThread.setChecked(cur.diskIoThread);
+            swWriteback.setChecked(cur.diskWriteback);
+            if (spStubs != null) spStubs.setSelection(indexOf(stubVals, cur.el0Stubs));
+            if (spDelay != null) spDelay.setSelection(indexOf(delayVals, cur.el0DelayMs));
             spFps.setSelection(indexOf(fpsVals, cur.frameCapFps));
             spTouch.setSelection(indexOf(touchVals, cur.touchPacing));
-            cbLogTiming.setChecked(!allLogsForcedOff && cur.logInteractionTiming);
         };
-        btnBalanced.setOnClickListener(v -> {
-            PerfConfig p = PerfConfig.balancedFast();
-            copyPerf(p, cur);
+        pBtns[0].setOnClickListener(v -> {
+            copyPerfTuning(PerfConfig.balancedFast(), cur);
             syncUi.run();
+            Toast.makeText(this, "Loaded Balanced Fast preset", Toast.LENGTH_SHORT).show();
         });
-        btnGaming.setOnClickListener(v -> {
-            PerfConfig p = PerfConfig.maxGaming();
-            copyPerf(p, cur);
+        pBtns[1].setOnClickListener(v -> {
+            copyPerfTuning(PerfConfig.maxGaming(), cur);
             syncUi.run();
+            Toast.makeText(this, "Loaded Max Gaming preset", Toast.LENGTH_SHORT).show();
         });
-        btnStock.setOnClickListener(v -> {
-            PerfConfig p = PerfConfig.stockDefaults();
-            copyPerf(p, cur);
+        pBtns[2].setOnClickListener(v -> {
+            copyPerfTuning(PerfConfig.stockDefaults(), cur);
             syncUi.run();
+            Toast.makeText(this, "Loaded Stock Defaults", Toast.LENGTH_SHORT).show();
         });
 
         ScrollView scroll = new ScrollView(this);
-        scroll.addView(box);
-        new AlertDialog.Builder(this)
-                .setTitle("Advanced performance — " + name)
-                .setView(scroll)
+        scroll.setScrollbarFadingEnabled(false);
+        scroll.addView(listBox);
+
+        LinearLayout dialogBody = new LinearLayout(this);
+        dialogBody.setOrientation(LinearLayout.VERTICAL);
+        dialogBody.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        View divider = new View(this);
+        divider.setBackgroundColor(LINE);
+        dialogBody.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f))));
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setCustomTitle(titleRow)
+                .setView(dialogBody)
                 .setPositiveButton("Save", (d, w) -> {
+                    PerfConfig latestLogs = PerfConfig.load(this);
                     PerfConfig next = new PerfConfig();
                     next.vcpus = vcpuVals[spVcpus.getSelectedItemPosition()];
-                    next.pinFastCores = cbPinFast.isChecked();
+                    next.pinFastCores = swPinFast.isChecked();
                     next.tbSizeMiB = tbVals[spTb.getSelectedItemPosition()];
-                    next.diskIoThread = cbIoThread.isChecked();
-                    next.diskWriteback = cbWriteback.isChecked();
-                    next.el0Stubs = stubVals[spStubs.getSelectedItemPosition()];
-                    next.el0DelayMs = delayVals[spDelay.getSelectedItemPosition()];
-                    next.disableQemuLog = cur.disableQemuLog;
+                    next.diskIoThread = swIoThread.isChecked();
+                    next.diskWriteback = swWriteback.isChecked();
+                    next.el0Stubs = spStubs != null ? stubVals[spStubs.getSelectedItemPosition()] : latestLogs.el0Stubs;
+                    next.el0DelayMs = spDelay != null ? delayVals[spDelay.getSelectedItemPosition()] : latestLogs.el0DelayMs;
                     next.frameCapFps = fpsVals[spFps.getSelectedItemPosition()];
                     next.touchPacing = touchVals[spTouch.getSelectedItemPosition()];
-                    next.logInteractionTiming = !allLogsForcedOff && cbLogTiming.isChecked();
+                    // Always preserve user's logging choices managed in Settings > Logs
+                    next.disableQemuLog = latestLogs.disableQemuLog;
+                    next.logInteractionTiming = latestLogs.logInteractionTiming;
                     PerfConfig.save(this, next);
                     notePerfChange(os, before, next);
                 })
@@ -1269,7 +1303,8 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private static void copyPerf(PerfConfig src, PerfConfig dst) {
+    /** Copies performance tuning fields from a preset without overwriting logging preferences. */
+    private static void copyPerfTuning(PerfConfig src, PerfConfig dst) {
         dst.vcpus = src.vcpus;
         dst.pinFastCores = src.pinFastCores;
         dst.tbSizeMiB = src.tbSizeMiB;
@@ -1277,10 +1312,8 @@ public class MainActivity extends Activity {
         dst.diskWriteback = src.diskWriteback;
         dst.el0Stubs = src.el0Stubs;
         dst.el0DelayMs = src.el0DelayMs;
-        dst.disableQemuLog = src.disableQemuLog;
         dst.frameCapFps = src.frameCapFps;
         dst.touchPacing = src.touchPacing;
-        dst.logInteractionTiming = src.logInteractionTiming;
     }
 
     private static int indexOf(int[] arr, int val) {
@@ -1292,44 +1325,114 @@ public class MainActivity extends Activity {
         return 0;
     }
 
-    private android.widget.Spinner addPerfSpinner(LinearLayout box, String title, String desc, String[] labels, int sel) {
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextSize(14);
-        t.setPadding(0, dp(14), 0, dp(2));
-        box.addView(t);
-        TextView d = new TextView(this);
-        d.setText(desc);
-        d.setTextSize(12);
-        d.setPadding(0, 0, 0, dp(4));
-        box.addView(d);
+    private android.widget.Spinner addPerfCardSpinner(
+            LinearLayout card, boolean addTopDivider, String title, String subtitle,
+            String badgeText, int badgeColor, String[] labels, int sel) {
+        if (addTopDivider) {
+            View div = new View(this);
+            div.setBackgroundColor(LINE);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
+            dlp.leftMargin = dp(14);
+            dlp.rightMargin = dp(14);
+            card.addView(div, dlp);
+        }
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(dp(14), dp(11), dp(14), dp(10));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextSize(14);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvTitle.setTextColor(0xfff2f2f7);
+        head.addView(tvTitle, new LinearLayout.LayoutParams(-2, -2));
+        if (badgeText != null) {
+            int bgCol = (badgeColor & 0x00ffffff) | 0x22000000;
+            int stCol = (badgeColor & 0x00ffffff) | 0x55000000;
+            TextView b = makeCompatBadge(badgeText, badgeColor, bgCol, stCol);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+            blp.leftMargin = dp(7);
+            head.addView(b, blp);
+        }
+        block.addView(head);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextSize(11.5f);
+        tvSub.setTextColor(0xffa1a1aa);
+        tvSub.setPadding(0, dp(2), 0, dp(6));
+        block.addView(tvSub);
+
         android.widget.Spinner sp = new android.widget.Spinner(this);
         android.widget.ArrayAdapter<String> ad = new android.widget.ArrayAdapter<>(
                 this, android.R.layout.simple_spinner_item, labels);
         ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sp.setAdapter(ad);
         sp.setSelection(sel);
-        box.addView(sp);
+        sp.setMinimumHeight(dp(42));
+        block.addView(sp, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(block);
         return sp;
     }
 
-    private android.widget.CheckBox addPerfCheck(LinearLayout box, String title, String desc, boolean checked) {
-        android.widget.CheckBox cb = new android.widget.CheckBox(this);
-        cb.setText(title);
-        cb.setTypeface(Typeface.DEFAULT_BOLD);
-        cb.setTextSize(14);
-        cb.setChecked(checked);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(12);
-        box.addView(cb, lp);
-        TextView d = new TextView(this);
-        d.setText(desc);
-        d.setTextSize(12);
-        d.setPadding(dp(32), 0, 0, dp(4));
-        box.addView(d);
-        return cb;
+    private android.widget.Switch addPerfCardSwitch(
+            LinearLayout card, boolean addTopDivider, String title, String subtitle,
+            String badgeText, int badgeColor, boolean checked) {
+        if (addTopDivider) {
+            View div = new View(this);
+            div.setBackgroundColor(LINE);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
+            dlp.leftMargin = dp(14);
+            dlp.rightMargin = dp(14);
+            card.addView(div, dlp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(54));
+        row.setPadding(dp(14), dp(11), dp(12), dp(11));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.setPadding(0, 0, dp(10), 0);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextSize(14);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvTitle.setTextColor(0xfff2f2f7);
+        head.addView(tvTitle, new LinearLayout.LayoutParams(-2, -2));
+        if (badgeText != null) {
+            int bgCol = (badgeColor & 0x00ffffff) | 0x22000000;
+            int stCol = (badgeColor & 0x00ffffff) | 0x55000000;
+            TextView b = makeCompatBadge(badgeText, badgeColor, bgCol, stCol);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+            blp.leftMargin = dp(7);
+            head.addView(b, blp);
+        }
+        textCol.addView(head);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextSize(11.5f);
+        tvSub.setTextColor(0xffa1a1aa);
+        tvSub.setPadding(0, dp(2), 0, 0);
+        textCol.addView(tvSub);
+
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setChecked(checked);
+        sw.setMinHeight(dp(44));
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(sw, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(row);
+        return sw;
     }
 
     /** Explains clearly which performance changes applied live vs. on next start / cold boot (mirrors noteRamChange). */
@@ -2320,7 +2423,7 @@ public class MainActivity extends Activity {
     private static final String PREF_LAST_REPORTED_CRASH_TS = "last-reported-crash-ts";
 
     private boolean autoCrashIssueEnabled() {
-        return getSharedPreferences("asoft", MODE_PRIVATE).getBoolean(PREF_AUTO_CRASH_ISSUE, true);
+        return getSharedPreferences("asoft", MODE_PRIVATE).getBoolean(PREF_AUTO_CRASH_ISSUE, false);
     }
 
     private void toggleAutoCrashIssue() {
@@ -2334,11 +2437,11 @@ public class MainActivity extends Activity {
 
     /**
      * When the app crashed on its previous run (files/run/last-app-crash.txt has a newer timestamp)
-     * and Auto-open crash issue is enabled, automatically opens the pre-filled GitHub issue page
+     * and Auto-open crash issue is enabled (opt-in), opens the pre-filled GitHub issue page
      * on the fork repository once per crash so the user can submit it in one tap.
      */
     private void maybeAutoOpenLastCrashIssue() {
-        if (!autoCrashIssueEnabled()) {
+        if (!autoCrashIssueEnabled() || CompatConfig.isAllLoggingDisabled(this)) {
             return;
         }
         File f = new File(Guest.runDir(this), CrashHandler.CRASH_FILE);
@@ -2864,20 +2967,12 @@ public class MainActivity extends Activity {
             });
         }
 
-        final boolean[] disableAllLogs = {cfg.disableAllLogging};
-        final boolean[] priorKeepCrashLogs = {cfg.disableAllLogging ? true : cfg.keepCrashLogs};
-        final boolean[] programmaticUpdate = {false};
         final CompatSwitchRow[] rows = new CompatSwitchRow[titles.length];
 
-        // Helper to bind any option index (0..12) to a styled Switch row inside a card
+        // Helper to bind GPU compatibility option indices to styled Switch rows inside a card
         final java.util.function.BiConsumer<LinearLayout, int[]> populateCard = (card, indices) -> {
             for (int k = 0; k < indices.length; k++) {
                 final int idx = indices[k];
-                boolean isLogOpt = (idx == 1 || idx == 2 || idx == 11 || idx == 12);
-                boolean blocked = isLogOpt && disableAllLogs[0];
-                if (blocked) {
-                    checked[idx] = false;
-                }
                 String staticBadge = (idx == 0 || idx == 7) ? "CAUTION" : null;
                 int staticBadgeColor = 0xffffc078;
                 rows[idx] = addCompatSwitchRow(
@@ -2888,13 +2983,10 @@ public class MainActivity extends Activity {
                         staticBadge,
                         staticBadgeColor,
                         checked[idx],
-                        blocked,
+                        false,
                         (btn, isChecked) -> {
                             checked[idx] = isChecked;
-                            if (idx == 12 && !disableAllLogs[0]) {
-                                priorKeepCrashLogs[0] = isChecked;
-                            }
-                            if (!programmaticUpdate[0] && isChecked && idx != 12) {
+                            if (isChecked) {
                                 showCompat26OptionInfo(btn, titles[idx], idx, checked);
                             }
                         },
@@ -2902,76 +2994,20 @@ public class MainActivity extends Activity {
             }
         };
 
-        // Card 1: Logging & Crash Safety (always visible)
-        addCompatSectionHeader(listBox, "LOGGING & CRASH SAFETY", 6);
-        LinearLayout logCard = makeCompatCard(0xff19191c, 0xff26262a);
-        addCompatSwitchRow(
-                logCard,
-                false,
-                "Disable all logging",
-                "Stops all runtime logs and hides the floating Terminal.",
-                null,
-                0,
-                disableAllLogs[0],
-                false,
-                (btn, isChecked) -> {
-                    disableAllLogs[0] = isChecked;
-                    programmaticUpdate[0] = true;
-                    try {
-                        for (int logIdx : new int[] {1, 2, 11, 12}) {
-                            CompatSwitchRow r = rows[logIdx];
-                            if (r == null) {
-                                continue;
-                            }
-                            if (isChecked) {
-                                checked[logIdx] = false;
-                                r.toggle.setChecked(false);
-                                r.setLogBlocked(true);
-                            } else {
-                                r.setLogBlocked(false);
-                                if (logIdx == 12) {
-                                    boolean restoreKeep = priorKeepCrashLogs[0];
-                                    checked[12] = restoreKeep;
-                                    r.toggle.setChecked(restoreKeep);
-                                }
-                            }
-                        }
-                    } finally {
-                        programmaticUpdate[0] = false;
-                    }
-                },
-                null);
-        // Keep & auto-archive crash logs row (index 12) with top divider inside Card 1
-        rows[12] = addCompatSwitchRow(
-                logCard,
-                true,
-                titles[12],
-                subtitles[12],
-                null,
-                0,
-                !disableAllLogs[0] && checked[12],
-                disableAllLogs[0],
-                (btn, isChecked) -> {
-                    checked[12] = isChecked;
-                    if (!disableAllLogs[0]) {
-                        priorKeepCrashLogs[0] = isChecked;
-                    }
-                },
-                v -> showCompat26OptionInfo(rows[12].toggle, titles[12], 12, checked));
-        listBox.addView(logCard);
-
-        // Card 2 (Dev Mode only): Core #92 A/B Switches
+        // Card 1 (Dev Mode only): Core #92 A/B Switches
         if (devUnlocked) {
-            addCompatSectionHeader(listBox, "CORE #92 A/B SWITCHES", 14);
+            addCompatSectionHeader(listBox, "CORE #92 A/B SWITCHES", 10);
             LinearLayout coreCard = makeCompatCard(0xff19191c, 0xff26262a);
             populateCard.accept(coreCard, new int[] {3, 4, 5, 6, 0});
             listBox.addView(coreCard);
         }
 
-        // Collapsible Section: Diagnostics & Experimental (cleanly excludes locked guards in Normal Mode!)
+        // Collapsible Section: Experimental Driver Flags (4 options; +5 optional GPU shims on non-affected GPUs)
         final boolean showOptionalShims = !enforceLock && !devUnlocked;
-        final int advCount = showOptionalShims ? 12 : 7;
-        final String advBaseTitle = "Diagnostics & Experimental (" + advCount + ")";
+        final int advCount = showOptionalShims ? 9 : 4;
+        final String advBaseTitle = showOptionalShims
+                ? "Experimental & Optional GPU Shims (" + advCount + ")"
+                : "Experimental Driver Flags (" + advCount + ")";
 
         TextView advToggle = new TextView(this);
         advToggle.setText("▸  " + advBaseTitle);
@@ -2985,7 +3021,7 @@ public class MainActivity extends Activity {
         advBg.setStroke(Math.max(1, dp(0.75f)), 0xff2c2c32);
         advToggle.setBackground(advBg);
         LinearLayout.LayoutParams atp = new LinearLayout.LayoutParams(-1, -2);
-        atp.topMargin = dp(14);
+        atp.topMargin = dp(10);
         listBox.addView(advToggle, atp);
 
         LinearLayout advBox = new LinearLayout(this);
@@ -2993,12 +3029,7 @@ public class MainActivity extends Activity {
         advBox.setVisibility(View.GONE);
         advBox.setPadding(0, dp(4), 0, 0);
 
-        addCompatSectionHeader(advBox, "DIAGNOSTICS", 8);
-        LinearLayout diagCard = makeCompatCard(0xff19191c, 0xff26262a);
-        populateCard.accept(diagCard, new int[] {1, 2, 11});
-        advBox.addView(diagCard);
-
-        addCompatSectionHeader(advBox, "EXPERIMENTAL DRIVER FLAGS · CAUTION", 12);
+        addCompatSectionHeader(advBox, "EXPERIMENTAL DRIVER FLAGS · CAUTION", 8);
         LinearLayout expCard = makeCompatCard(0xff19191c, 0xff26262a);
         populateCard.accept(expCard, new int[] {7, 8, 9, 10});
         advBox.addView(expCard);
@@ -3018,6 +3049,33 @@ public class MainActivity extends Activity {
             advToggle.setText((open ? "▾  " : "▸  ") + advBaseTitle);
         });
 
+        // Single clean link card to centralized Logging Settings & Tools
+        LinearLayout logLinkCard = makeCompatCard(0xff19191c, 0xff26262a);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
+        llp.topMargin = dp(14);
+        LinearLayout linkRow = new LinearLayout(this);
+        linkRow.setOrientation(LinearLayout.HORIZONTAL);
+        linkRow.setGravity(Gravity.CENTER_VERTICAL);
+        linkRow.setMinimumHeight(dp(50));
+        linkRow.setPadding(dp(14), dp(11), dp(14), dp(11));
+        TextView linkLabel = new TextView(this);
+        linkLabel.setText("Logging & diagnostic switches");
+        linkLabel.setTextSize(13.5f);
+        linkLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        linkLabel.setTextColor(0xfff2f2f7);
+        linkRow.addView(linkLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView linkAction = new TextView(this);
+        linkAction.setText("Manage in Logs ›");
+        linkAction.setTextSize(13);
+        linkAction.setTextColor(LINK);
+        linkRow.addView(linkAction);
+        linkRow.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            startActivity(new Intent(this, LogsActivity.class).putExtra(LogsActivity.EXTRA_ITEM, LogsActivity.MANAGE));
+        });
+        logLinkCard.addView(linkRow);
+        listBox.addView(logLinkCard, llp);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setScrollbarFadingEnabled(false);
         scroll.addView(listBox);
@@ -3030,11 +3088,15 @@ public class MainActivity extends Activity {
         dialogBody.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f))));
 
         Runnable commitSave = () -> {
+            CompatConfig.Config latestLogs = CompatConfig.load(this);
             cfg.devUnlockGuards = devUnlocked;
-            cfg.disableAllLogging = disableAllLogs[0];
+            // Preserve all logging preferences managed in Settings > Logs
+            cfg.disableAllLogging = latestLogs.disableAllLogging;
+            cfg.kgslTrace = latestLogs.kgslTrace;
+            cfg.syncLogging = latestLogs.syncLogging;
+            cfg.verboseEngineLogs = latestLogs.verboseEngineLogs;
+            cfg.keepCrashLogs = latestLogs.keepCrashLogs;
             cfg.vanillaFallback = checked[0];
-            cfg.kgslTrace = !disableAllLogs[0] && checked[1];
-            cfg.syncLogging = !disableAllLogs[0] && checked[2];
             cfg.multiVmaBounce = checked[3];
             cfg.kgslCacheSync = checked[4];
             cfg.featureGuard = checked[5];
@@ -3043,20 +3105,10 @@ public class MainActivity extends Activity {
             cfg.allHostBounce = checked[8];
             cfg.importThreadAlways = checked[9];
             cfg.tuDebugSafe = checked[10];
-            cfg.verboseEngineLogs = !disableAllLogs[0] && checked[11];
-            cfg.keepCrashLogs = !disableAllLogs[0] && checked[12];
             CompatConfig.save(this, cfg);
             CompatConfig.markGpuPromptHandled(this);
-            if (cfg.disableAllLogging) {
-                File runDir = Guest.runDir(this);
-                new File(runDir, "qemu.log").delete();
-                new File(runDir, "serial.txt").delete();
-                new File(runDir, CompatConfig.TRACE_FILE).delete();
-            }
             showSettings();
-            Toast.makeText(this, cfg.disableAllLogging
-                    ? "All logging force-disabled (Terminal & live logs off now; QEMU/serial on next start)"
-                    : "Applies on next iOS 26 start", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Applies on next iOS 26 start", Toast.LENGTH_LONG).show();
         };
 
         AlertDialog dialog = new AlertDialog.Builder(this)

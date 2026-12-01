@@ -22,8 +22,6 @@ final class PerfConfig {
     static volatile int liveFrameCapFps = 0;
     /** Live-updated toggle to log tap & swipe response latency and swipe FPS into app.txt. */
     static volatile boolean liveLogInteractionTiming = false;
-    /** Live-updated master toggle to disable all extra logging (app.txt, qemu.log, kgsl-trace, timing) keeping only iOS serial. */
-    static volatile boolean liveDisableExtraLogs = false;
 
     /** 0 = Auto (4 vCPUs); else 2, 4, 6, or 8. Takes effect on next cold boot. */
     int vcpus;

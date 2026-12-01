@@ -33,9 +33,9 @@ import java.util.Set;
  * The home screen's style: rounded groups of rows on black.
  */
 public class LogsActivity extends Activity {
-    /** Which log to show: RECORD + its id, APP_LOG, GPU or RUN + a key of RunLogs; none: the list. */
+    /** Which log to show: RECORD + its id, APP_LOG, GPU, MANAGE, or RUN + a key of RunLogs; none: the list. */
     static final String EXTRA_ITEM = "item";
-    static final String RECORD = "record:", APP_LOG = "applog", GPU = "gpucheck", RUN = "run:";
+    static final String RECORD = "record:", APP_LOG = "applog", GPU = "gpucheck", RUN = "run:", MANAGE = "manage";
 
     private static final int BG = Color.BLACK, LINE = 0xff26262a, TEXT = 0xfff5f5f7, DIM = 0xff8e8e93, FAINT = 0xff636366,
             LINK = 0xff6cb2ff, RED = 0xffff5a50;
@@ -143,7 +143,9 @@ public class LogsActivity extends Activity {
         scroll.addView(box);
         setContentView(scroll);
         item = getIntent().getStringExtra(EXTRA_ITEM);
-        if (item != null) {
+        if (MANAGE.equals(item)) {
+            showManageLogging();
+        } else if (item != null) {
             showItem();
         }
     }
@@ -153,6 +155,8 @@ public class LogsActivity extends Activity {
         super.onResume();
         if (item == null) {
             showList();         // a log opened from here may have been deleted meanwhile
+        } else if (MANAGE.equals(item)) {
+            showManageLogging();
         }
     }
 
@@ -182,7 +186,7 @@ public class LogsActivity extends Activity {
         return it.key.startsWith("reboot:") || it.key.startsWith("last-") || it.key.startsWith("setup:");
     }
 
-    private void switchRow(LinearLayout group, String title, String sub, boolean checked,
+    private void switchRow(LinearLayout group, String title, String sub, boolean checked, boolean enabled,
                            android.widget.CompoundButton.OnCheckedChangeListener listener) {
         if (group.getChildCount() > 0) {
             View line = new View(this);
@@ -200,19 +204,130 @@ public class LogsActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(0, 0, dp(10), 0);
         r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-        text(col, title, 15.5f, TEXT);
+        text(col, title, 15.5f, enabled ? TEXT : 0xff98989f);
         if (!sub.isEmpty()) {
-            TextView s = text(col, sub, 13, DIM);
+            TextView s = text(col, sub, 13, enabled ? DIM : 0xff787880);
             s.setMaxLines(2);
             s.setEllipsize(android.text.TextUtils.TruncateAt.END);
             s.setPadding(0, dp(3), 0, 0);
         }
         android.widget.Switch sw = new android.widget.Switch(this);
         sw.setChecked(checked);
+        sw.setEnabled(enabled);
         sw.setMinHeight(dp(44));
-        sw.setOnCheckedChangeListener(listener);
+        if (enabled && listener != null) {
+            sw.setOnCheckedChangeListener(listener);
+        }
         r.addView(sw, new LinearLayout.LayoutParams(-2, -2));
         group.addView(r);
+    }
+
+    private void showManageLogging() {
+        box.removeAllViews();
+        title("Extra logging & tools");
+        TextView sub = text(box, "Choose exactly what gets recorded, export an offline HTML Diagnostic Dossier, "
+                + "run a health check, or delete stored logs.", 13.5f, DIM);
+        sub.setPadding(0, dp(6), 0, dp(4));
+
+        CompatConfig.Config compat = CompatConfig.load(this);
+        PerfConfig perf = PerfConfig.load(this);
+        boolean loggingOff = compat.disableAllLogging;
+
+        if (loggingOff) {
+            TextView offBanner = new TextView(this);
+            offBanner.setText("Master logging is turned OFF. Turn on \"Enable logging\" below to re-activate individual diagnostic switches.");
+            offBanner.setTextSize(13);
+            offBanner.setTypeface(MEDIUM);
+            offBanner.setTextColor(0xffffe0a3);
+            offBanner.setPadding(dp(14), dp(11), dp(14), dp(11));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xff2a2010);
+            bg.setCornerRadius(dp(14));
+            bg.setStroke(Math.max(1, dp(0.75f)), 0xff6e4e18);
+            offBanner.setBackground(bg);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+            blp.topMargin = dp(12);
+            box.addView(offBanner, blp);
+        }
+
+        // Master switch at top of submenu too for convenience
+        TextView mHead = text(box, "Master control", 13, DIM);
+        mHead.setTypeface(MEDIUM);
+        mHead.setPadding(dp(18), dp(18), dp(18), dp(8));
+        LinearLayout masterGroup = group(0);
+        switchRow(masterGroup, "Enable logging",
+                loggingOff ? "All runtime logs, Live Terminal & crash checks are OFF"
+                        : "Turn OFF to silence all logs, crash checks & Live Terminal",
+                !loggingOff, true, (btn, isChecked) -> {
+                    CompatConfig.setAllLoggingDisabled(this, !isChecked);
+                    Toast.makeText(this, isChecked
+                            ? "Logging enabled"
+                            : "All logging turned OFF", Toast.LENGTH_SHORT).show();
+                    showManageLogging();
+                });
+
+        // Card 1: Unified list of every logged source in the app
+        TextView wHead = text(box, "What is logged", 13, DIM);
+        wHead.setTypeface(MEDIUM);
+        wHead.setPadding(dp(18), dp(22), dp(18), dp(8));
+        LinearLayout whatGroup = group(0);
+        switchRow(whatGroup, "Keep & auto-archive crash logs",
+                "F2FS-safe log flush & automatic reboot log archiving",
+                !loggingOff && compat.keepCrashLogs, !loggingOff, (btn, isChecked) -> {
+                    CompatConfig.Config c2 = CompatConfig.load(this).copy();
+                    c2.keepCrashLogs = isChecked;
+                    CompatConfig.save(this, c2);
+                });
+        switchRow(whatGroup, "QEMU debug log",
+                "Records QEMU guest errors & unimplemented ops to qemu.log (next start)",
+                !loggingOff && !perf.disableQemuLog, !loggingOff, (btn, isChecked) -> {
+                    PerfConfig p2 = PerfConfig.load(this);
+                    p2.disableQemuLog = !isChecked;
+                    PerfConfig.save(this, p2);
+                });
+        switchRow(whatGroup, "Tap & swipe latency logging",
+                "Logs tap-to-frame response times & swipe FPS into app.txt (live)",
+                !loggingOff && perf.logInteractionTiming, !loggingOff, (btn, isChecked) -> {
+                    PerfConfig p2 = PerfConfig.load(this);
+                    p2.logInteractionTiming = isChecked;
+                    PerfConfig.save(this, p2);
+                });
+        switchRow(whatGroup, "KGSL GPU crash trace",
+                "Logs Vulkan host imports & KGSL ioctls to kgsl-trace.txt (next start)",
+                !loggingOff && compat.kgslTrace, !loggingOff, (btn, isChecked) -> {
+                    CompatConfig.Config c2 = CompatConfig.load(this).copy();
+                    c2.kgslTrace = isChecked;
+                    CompatConfig.save(this, c2);
+                });
+        switchRow(whatGroup, "Crash-safe O_SYNC logging",
+                "Flushes logs directly to storage so lines survive a hard reboot",
+                !loggingOff && compat.syncLogging, !loggingOff, (btn, isChecked) -> {
+                    CompatConfig.Config c2 = CompatConfig.load(this).copy();
+                    c2.syncLogging = isChecked;
+                    CompatConfig.save(this, c2);
+                });
+        switchRow(whatGroup, "Verbose engine memory logs",
+                "Detailed reims vGPU & metal2vulkan memory logs (large files)",
+                !loggingOff && compat.verboseEngineLogs, !loggingOff, (btn, isChecked) -> {
+                    CompatConfig.Config c2 = CompatConfig.load(this).copy();
+                    c2.verboseEngineLogs = isChecked;
+                    CompatConfig.save(this, c2);
+                });
+
+        // Card 2: Tools & Maintenance (no "(HTML)" clutter in titles)
+        TextView tHead = text(box, "Tools & maintenance", 13, DIM);
+        tHead.setTypeface(MEDIUM);
+        tHead.setPadding(dp(18), dp(22), dp(18), dp(8));
+        LinearLayout toolsGroup = group(0);
+        row(toolsGroup, "Diagnostic Dossier",
+                "Exports an interactive offline HTML report to Downloads with search, timeline & charts",
+                "Export", v -> confirmHtmlExport());
+        row(toolsGroup, "Health check & repair logs",
+                "Scans active logs & reboot archives for F2FS NUL corruption or dead placeholders",
+                "Check", v -> repairLogsNow());
+        row(toolsGroup, "Delete all logs",
+                "Permanently removes all runtime logs, crash records, previous runs & reboot archives",
+                "Delete", v -> confirmDeleteAllLogs());
     }
 
     private void showList() {
@@ -242,8 +357,8 @@ public class LogsActivity extends Activity {
                       GpuCheck.Result gpu, List<RunLogs.Item> running, boolean loggingOff) {
         box.removeAllViews();
         title("Logs");
-        TextView sub = text(box, "Manage logging, inspect live iOS/QEMU/App logs, export an offline Diagnostic Dossier, "
-                + "or search archived logs by date. Nothing is sent automatically.", 13.5f, DIM);
+        TextView sub = text(box, "Manage logging, inspect live iOS/QEMU/App logs, or search archived logs by date. "
+                + "Nothing is sent automatically.", 13.5f, DIM);
         sub.setPadding(0, dp(6), 0, dp(4));
 
         if (loggingOff) {
@@ -263,7 +378,7 @@ public class LogsActivity extends Activity {
             box.addView(offBanner, blp);
         }
 
-        // Section 1: Dedicated Manage Logging area
+        // Section 1: Minimalist Manage Logging card (Enable logging + Extra logging & tools submenu)
         TextView mh = text(box, "Manage Logging", 13, DIM);
         mh.setTypeface(MEDIUM);
         mh.setPadding(dp(18), dp(18), dp(18), dp(8));
@@ -271,7 +386,7 @@ public class LogsActivity extends Activity {
         switchRow(manageGroup, "Enable logging",
                 loggingOff ? "Logging is OFF (Live Terminal & crash recording disabled)"
                         : "Records iOS console, QEMU, App log, and crash reports",
-                !loggingOff, (btn, isChecked) -> {
+                !loggingOff, true, (btn, isChecked) -> {
                     CompatConfig.setAllLoggingDisabled(this, !isChecked);
                     Toast.makeText(this, isChecked
                             ? "Logging enabled (applies immediately; QEMU/serial on next start)"
@@ -279,15 +394,9 @@ public class LogsActivity extends Activity {
                             Toast.LENGTH_LONG).show();
                     showList();
                 });
-        row(manageGroup, "Diagnostic Dossier (HTML)",
-                "Export interactive offline HTML report to Downloads (search, timeline & charts)",
-                "Export", v -> confirmHtmlExport());
-        row(manageGroup, "Health check & repair logs",
-                "Scan active logs & reboot archives for F2FS NUL corruption or dead placeholders",
-                "Check", v -> repairLogsNow());
-        row(manageGroup, "Delete all logs",
-                "Remove all runtime logs, crash records, previous runs, and reboot archives",
-                "Delete", v -> confirmDeleteAllLogs());
+        row(manageGroup, "Extra logging & tools",
+                "Diagnostic switches, offline HTML dossier, health check & delete all logs",
+                "", v -> open(MANAGE));
 
         // Deduplicate RunLogs by canonical path and separate active vs archived logs
         java.util.Set<String> seenPaths = new java.util.HashSet<>();
@@ -378,7 +487,11 @@ public class LogsActivity extends Activity {
                                         removed > 0 ? "Deleted " + removed + " log file(s) & record(s)"
                                                 : "No log files to delete",
                                         Toast.LENGTH_LONG).show();
-                                showList();
+                                if (MANAGE.equals(item)) {
+                                    showManageLogging();
+                                } else {
+                                    showList();
+                                }
                             }
                         });
                     }, "logs-delete-all").start();
@@ -542,7 +655,11 @@ public class LogsActivity extends Activity {
                             fixed > 0 ? "Repaired/cleaned " + fixed + " damaged or placeholder log(s)"
                                     : "Health check passed: all logs and archives are healthy",
                             Toast.LENGTH_LONG).show();
-                    showList();
+                    if (MANAGE.equals(item)) {
+                        showManageLogging();
+                    } else {
+                        showList();
+                    }
                 }
             });
         }, "logs-repair").start();
@@ -550,7 +667,7 @@ public class LogsActivity extends Activity {
 
     private void confirmHtmlExport() {
         new AlertDialog.Builder(this)
-                .setTitle("Diagnostic Dossier (HTML)")
+                .setTitle("Diagnostic Dossier")
                 .setMessage("Combines all available logs (App log, iOS console, QEMU stderr, KGSL trace, GPU check, crash records, and reboot archives) into one self-contained, offline English HTML report.\n\n"
                         + "• Recovers or flags F2FS zero-filled logs\n"
                         + "• Individual log selector & combined view\n"
