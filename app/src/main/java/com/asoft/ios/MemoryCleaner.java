@@ -47,6 +47,7 @@ final class MemoryCleaner {
 
     static void setEnabled(Context c, boolean on) {
         prefs(c).edit().putBoolean(KEY, on).commit();
+        SettingsStore.saveAll(c);
         if (on && Guest.running()) {
             start(c);
         } else if (!on) {

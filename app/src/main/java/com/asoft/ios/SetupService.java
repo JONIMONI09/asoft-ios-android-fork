@@ -67,6 +67,7 @@ public class SetupService extends Service {
 
     static void setKeepScreen(Context c, boolean on) {
         c.getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("keep-screen-on", on).commit();
+        SettingsStore.saveAll(c);
         SetupService s = instance;
         if (s != null) {
             s.applyScreenLock();
@@ -104,6 +105,7 @@ public class SetupService extends Service {
 
     static void setWifiOnly(Context c, boolean on) {
         c.getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("wifi-only", on).commit();
+        SettingsStore.saveAll(c);
     }
 
     static void start(Context c) {

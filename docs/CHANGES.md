@@ -242,6 +242,11 @@
     - **Zero-Clutter Loading State (`UpdateProgressSheet`):** Removed the duplicate step-list card while downloading/verifying; shows only a sleek dark Progress Card with a native blue circular loading spinner, single-line status, live MB/% readout, and smooth progress bar.
     - **Animated Green Checkmark Completion (`UpdateProgressSheet`):** Only once 100% finished & verified (`STAGE_READY`), swaps the spinner into a spring-animated green circular checkmark badge (`✓`), turns the progress bar green, and slides in the verification summary card with bold green **`✓`** checkmarks for every passed check.
     - **Stale Banner Sync (`UpdateCheck.noteLatestTag`):** Syncs `UpdateCheck.latest` and `cached_tag` immediately whenever `ApkUpdater.fetchLatest()` discovers a newer build so the top home banner always reflects the exact latest release tag.
+33. **Crash-Safe, Update-Safe & Reboot-Safe Settings Persistence (`SettingsStore.java`, `AsoftApp.java`, `CompatConfig.java`, `PerfConfig.java`, `UpdateCheck.java`, `MemoryCleaner.java`, `SetupService.java`, `MainActivity.java`, `LogsActivity.java`, `SettingsStoreTest.java`):**
+    - **Atomic `fsync`-Backed `SettingsStore`:** Persists all logging, compatibility, performance, update-channel, memory-cleaner, and setup preferences into `files/asoft-settings.properties` using atomic `.tmp` + `fsync` + `rename`. `AsoftApp.onCreate()` calls `SettingsStore.restoreIfNeeded(this)` before loading configs so any preferences lost or zeroed after an app update or F2FS hard reboot are automatically restored.
+    - **Preserve Underlying Logging Switches:** `CompatConfig.save()` no longer overwrites individual logging preferences (`kgslTrace`, `syncLogging`, `verboseEngineLogs`, `keepCrashLogs`) when `Enable logging` is toggled OFF, so turning logging back ON restores the user's exact selections.
+    - **Explicit `Save settings` Button in `LogsActivity`:** Added a **`Save settings`** button in **Extra logging & tools** alongside automatic saving on every toggle.
+
 
 
 

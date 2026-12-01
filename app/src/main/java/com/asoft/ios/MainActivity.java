@@ -3389,6 +3389,7 @@ public class MainActivity extends Activity {
     private void toggleAutoCrashIssue() {
         boolean next = !autoCrashIssueEnabled();
         getSharedPreferences("asoft", MODE_PRIVATE).edit().putBoolean(PREF_AUTO_CRASH_ISSUE, next).commit();
+        SettingsStore.saveAll(this);
         Toast.makeText(this, next
                 ? "Auto-open crash issue ON (opens pre-filled GitHub issue after an app crash)"
                 : "Auto-open crash issue OFF", Toast.LENGTH_LONG).show();
