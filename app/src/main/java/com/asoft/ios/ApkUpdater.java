@@ -339,13 +339,31 @@ final class ApkUpdater {
 
     /**
      * Re-verifies an already-downloaded APK on disk (real SHA-256 hash, ZIP structure, package name,
-     * and signing certificate). Returns null if the APK is missing, corrupted, or already installed,
-     * automatically cleaning up corrupted/obsolete files.
+     * and signing certificate). Also recovers a completed download if the device crashed or powered
+     * off during final verification. Returns null if missing, corrupted, or already installed.
      */
     static ReadyUpdate verifyReadyUpdateOnDisk(Context c) {
         ReadyUpdate ru = loadReadyUpdate(c);
+        File apkFile = new File(ShareProvider.dir(c), APK_FILE_NAME);
         if (ru == null) {
-            return null;
+            // Crash-recovery: if device powered off after renameTo(out) but before saveReadyUpdate()
+            ReleaseAsset pending = loadPendingDownload(c);
+            if (pending != null && apkFile.isFile() && apkFile.length() > 0
+                    && (pending.sizeBytes <= 0 || apkFile.length() == pending.sizeBytes)) {
+                try {
+                    VerifyResult vr = verifyExistingApk(c, apkFile, pending.expectedSha256, null);
+                    if (vr != null && vr.error == null && vr.hashMatch) {
+                        saveReadyUpdate(c, pending.tag, pending.assetName, vr.actualSha256, apkFile.length());
+                        clearPendingDownload(c);
+                        ru = loadReadyUpdate(c);
+                    }
+                } catch (Exception ignored) {
+                    // incomplete/corrupt -> leave pending prompt intact
+                }
+            }
+            if (ru == null) {
+                return null;
+            }
         }
         String installed = UpdateCheck.version(c);
         if (ru.tag != null && !ru.tag.isEmpty() && !UpdateCheck.newer(ru.tag, installed)) {
@@ -413,16 +431,20 @@ final class ApkUpdater {
         return new long[] {removed, freed};
     }
 
-    /** Deletes only leftover .part files and unverified .apk files, preserving a verified ready-to-install update.apk. */
-    static void clearStaleCache(Context c) {
+    /**
+     * Deletes only leftover .part files and unverified .apk files, preserving a verified
+     * ready-to-install update.apk. Returns the verified ReadyUpdate (or null) so callers do not
+     * need to re-hash the APK a second time.
+     */
+    static ReadyUpdate clearStaleCache(Context c) {
         if (c == null || isDownloadActive()) {
-            return;
+            return null;
         }
         File dir = ShareProvider.dir(c);
         ReadyUpdate validReady = verifyReadyUpdateOnDisk(c);
         File[] files = dir != null ? dir.listFiles() : null;
         if (files == null) {
-            return;
+            return validReady;
         }
         for (File f : files) {
             String n = f.getName();
@@ -437,6 +459,7 @@ final class ApkUpdater {
                 }
             }
         }
+        return validReady;
     }
 
     static void clearCache(Context c) {
@@ -679,6 +702,11 @@ final class ApkUpdater {
                     }
                 }
                 fos.flush();
+                try {
+                    fos.getFD().sync();
+                } catch (IOException ignored) {
+                    // best effort durability on F2FS/ext4
+                }
             }
             if (activeCancelled) {
                 throw new DownloadStoppedException();
@@ -686,7 +714,6 @@ final class ApkUpdater {
             if (!tmp.renameTo(out)) {
                 throw new IOException("Could not finalize downloaded APK");
             }
-            clearPendingDownload(c);
         } catch (Exception e) {
             tmp.delete();
             if (activeCancelled) {
@@ -707,6 +734,7 @@ final class ApkUpdater {
         VerifyResult res = finishVerification(c, out, actualSha, asset.expectedSha256, stageCb);
         if (res.error == null) {
             saveReadyUpdate(c, asset.tag, asset.assetName, actualSha, out.length());
+            clearPendingDownload(c);
             postReadyInstallNotification(c, asset.tag);
             if (stageCb != null) {
                 stageCb.onStage(STAGE_READY, "Verified & ready to install");
@@ -714,6 +742,7 @@ final class ApkUpdater {
         } else {
             out.delete();
             clearReadyUpdate(c);
+            clearPendingDownload(c);
         }
         return res;
     }
