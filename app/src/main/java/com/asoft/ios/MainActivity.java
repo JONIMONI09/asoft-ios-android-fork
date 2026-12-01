@@ -42,6 +42,8 @@ public class MainActivity extends Activity {
     /** The crash notification's extra (CrashReport): the record's id, whose report this screen opens. */
     static final String EXTRA_CRASH = "crash";
     static final String EXTRA_DOWNLOAD_UPDATE = "download_update";
+    static final String EXTRA_INSTALL_READY_UPDATE = "install_ready_update";
+    private volatile ApkUpdater.ReadyUpdate readyUpdate;
 
     private static final int BG = Color.BLACK, LINE = 0xff26262a, TEXT = 0xfff5f5f7, DIM = 0xff8e8e93, FAINT = 0xff636366,
             LINK = 0xff6cb2ff, RED = 0xffff5a50, GREEN = 0xff32d74b, ORANGE = 0xffff9f0a;
@@ -453,25 +455,51 @@ public class MainActivity extends Activity {
         registerStopDownloadReceiver();
 
         boolean downloadFromIntent = false;
+        boolean installReadyFromIntent = false;
         if (saved == null) {
             showCrashOf(getIntent());
             maybeAutoOpenLastCrashIssue();
-            downloadFromIntent = maybeDownloadUpdateFromIntent(getIntent());
-            if (!downloadFromIntent) {
+            installReadyFromIntent = maybeInstallReadyUpdateFromIntent(getIntent());
+            if (!installReadyFromIntent) {
+                downloadFromIntent = maybeDownloadUpdateFromIntent(getIntent());
+            }
+            if (!downloadFromIntent && !installReadyFromIntent) {
                 ApkUpdater.ReleaseAsset unfinished = ApkUpdater.loadPendingDownload(this);
                 if (unfinished != null) {
                     promptUnfinishedUpdate(unfinished);
                 }
             }
         }
-        // Clear any leftover update APK / .part files on fresh launch, but never race an active download
+        // Re-verify any already-downloaded APK on disk (real SHA-256 + signature) & clean only stale/corrupt files
         if (!downloadFromIntent && !ApkUpdater.isDownloadActive()) {
-            new Thread(() -> {
-                if (!ApkUpdater.isDownloadActive()) {
-                    ApkUpdater.clearCache(getApplicationContext());
-                }
-            }, "update-cache-clean").start();
+            verifyReadyUpdateAsync();
         }
+    }
+
+    private void verifyReadyUpdateAsync() {
+        new Thread(() -> {
+            if (ApkUpdater.isDownloadActive()) {
+                return;
+            }
+            ApkUpdater.clearStaleCache(getApplicationContext());
+            ApkUpdater.ReadyUpdate valid = ApkUpdater.verifyReadyUpdateOnDisk(getApplicationContext());
+            readyUpdate = valid;
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    showUpdate();
+                }
+            });
+        }, "update-ready-verify").start();
+    }
+
+    private boolean maybeInstallReadyUpdateFromIntent(Intent i) {
+        if (i == null || !i.getBooleanExtra(EXTRA_INSTALL_READY_UPDATE, false)) {
+            return false;
+        }
+        i.removeExtra(EXTRA_INSTALL_READY_UPDATE);
+        ApkUpdater.clearReadyInstallNotification(this);
+        box.post(this::openVerifiedReadyInstall);
+        return true;
     }
 
     private boolean maybeDownloadUpdateFromIntent(Intent i) {
@@ -532,7 +560,7 @@ public class MainActivity extends Activity {
             // already unregistered
         }
         if (!ApkUpdater.isDownloadActive()) {
-            new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-close").start();
+            new Thread(() -> ApkUpdater.clearStaleCache(getApplicationContext()), "update-cache-close").start();
         }
         super.onDestroy();
     }
@@ -541,6 +569,7 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         showUpdate();
+        verifyReadyUpdateAsync();
         // Check immediately every time the app is entered (cold launch or returning from background)
         UpdateCheck.checkOnStart(this, this::showUpdate);
     }
@@ -548,6 +577,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        // If a verified update is downloaded & waiting to be installed, post the blue Android status-bar notification
+        ApkUpdater.ReadyUpdate ru = readyUpdate != null ? readyUpdate : ApkUpdater.loadReadyUpdate(this);
+        if (ru != null) {
+            ApkUpdater.postReadyInstallNotification(getApplicationContext(), ru.tag);
+        }
         // Check in the background when leaving the app so a newly published build notifies via status bar
         UpdateCheck.checkInBackground(getApplicationContext());
     }
@@ -558,7 +592,9 @@ public class MainActivity extends Activity {
         super.onNewIntent(i);
         setIntent(i);
         showCrashOf(i);
-        maybeDownloadUpdateFromIntent(i);
+        if (!maybeInstallReadyUpdateFromIntent(i)) {
+            maybeDownloadUpdateFromIntent(i);
+        }
     }
 
     /** The report of the crash notification @i came from (its record, else the newest). */
@@ -705,28 +741,63 @@ public class MainActivity extends Activity {
 
     private void showUpdate() {
         showWorks();        // the update check's thread may just have fetched the list of tested phones
-        UpdateCheck.Notice n = UpdateCheck.toShow(this);
-        updateBar.setVisibility(n == null ? View.GONE : View.VISIBLE);
-        if (n != null) {
-            // background, accent, the dimmer Dismiss: the blue it always had, the power warning's
-            // amber, or red for a release that fixes something that hurts
-            int bg = 0xff0f2136, accent = 0xff8cc4ff, dim = 0xff5f84ad;
-            if (n.level == UpdateCheck.CRITICAL) {
-                bg = 0xff2a0f0e;
-                accent = RED;
-                dim = 0xffb0524c;
-            } else if (n.level == UpdateCheck.IMPORTANT) {
-                bg = 0xff241b0b;
-                accent = ORANGE;
-                dim = 0xffa87a32;
+        ApkUpdater.ReadyUpdate ru = readyUpdate;
+        if (ru != null && ru.apkFile != null && ru.apkFile.isFile()) {
+            updateBar.setVisibility(View.VISIBLE);
+            android.graphics.drawable.GradientDrawable blueBg = round(0xff0f2540, 18);
+            blueBg.setStroke(Math.max(1, dp(0.75f)), 0xff2e6bb8);
+            updateBar.setBackground(blueBg);
+            updateText.setTextColor(0xff8cc4ff);
+            updateGet.setTextColor(0xff6cb2ff);
+            updateDismiss.setTextColor(0xff7ca0c8);
+            updateText.setText("Install your update (" + ru.tag + ")");
+            updateNote.setText("Downloaded & SHA-256 verified. Tap to install now.");
+            updateNote.setVisibility(View.VISIBLE);
+            updateGet.setText("Install now");
+            updateGet.setOnClickListener(v -> openVerifiedReadyInstall());
+            updateBar.setOnClickListener(v -> openVerifiedReadyInstall());
+            updateDismiss.setText("Delete");
+            updateDismiss.setOnClickListener(v -> {
+                readyUpdate = null;
+                new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-ready-del").start();
+                showUpdate();
+                Toast.makeText(this, "Downloaded update removed.", Toast.LENGTH_SHORT).show();
+            });
+        } else {
+            UpdateCheck.Notice n = UpdateCheck.toShow(this);
+            updateBar.setVisibility(n == null ? View.GONE : View.VISIBLE);
+            if (n != null) {
+                // background, accent, the dimmer Dismiss: the blue it always had, the power warning's
+                // amber, or red for a release that fixes something that hurts
+                int bg = 0xff0f2136, accent = 0xff8cc4ff, dim = 0xff5f84ad;
+                if (n.level == UpdateCheck.CRITICAL) {
+                    bg = 0xff2a0f0e;
+                    accent = RED;
+                    dim = 0xffb0524c;
+                } else if (n.level == UpdateCheck.IMPORTANT) {
+                    bg = 0xff241b0b;
+                    accent = ORANGE;
+                    dim = 0xffa87a32;
+                }
+                updateBar.setBackground(round(bg, 18));
+                updateText.setTextColor(accent);
+                updateGet.setTextColor(accent);
+                updateDismiss.setTextColor(dim);
+                updateText.setText(n.tag + " is out (this is " + UpdateCheck.version(this) + ")");
+                updateNote.setText(n.text == null ? "" : n.text);
+                updateNote.setVisibility(n.text == null ? View.GONE : View.VISIBLE);
+                updateGet.setText("Get it");
+                updateGet.setOnClickListener(v -> startVerifiedApkUpdate());
+                updateBar.setOnClickListener(v -> startVerifiedApkUpdate());
+                updateDismiss.setText("Dismiss");
+                updateDismiss.setOnClickListener(v -> {
+                    UpdateCheck.Notice curN = UpdateCheck.toShow(this);
+                    if (curN != null) {
+                        UpdateCheck.dismiss(this, curN.tag);
+                    }
+                    showUpdate();
+                });
             }
-            updateBar.setBackground(round(bg, 18));
-            updateText.setTextColor(accent);
-            updateGet.setTextColor(accent);
-            updateDismiss.setTextColor(dim);
-            updateText.setText(n.tag + " is out (this is " + UpdateCheck.version(this) + ")");
-            updateNote.setText(n.text == null ? "" : n.text);
-            updateNote.setVisibility(n.text == null ? View.GONE : View.VISIBLE);
         }
         if (updateValue != null) {
             updateValue.setText(!UpdateCheck.enabled(this) ? "Off"
@@ -829,10 +900,9 @@ public class MainActivity extends Activity {
                                     + "\nAPK file: " + asset.assetName
                                     + "\nDownload size: " + dlMb
                                     + "\nFree device storage: " + freeStr
-                                    + "\n\nThe APK will be verified (ZIP structure, package name, signing key, and SHA-256) before installing.")
+                                    + "\n\nThe app checks for an already-downloaded verified copy first, then verifies ZIP structure, package name, signing key, and SHA-256 before installing.")
                             .setPositiveButton("Download", (d, w) -> {
                                 pendingInstallApk = null;
-                                ApkUpdater.clearCache(this);
                                 beginVerifiedApkDownload(asset);
                             })
                             .setNegativeButton("Cancel", null)
@@ -854,53 +924,342 @@ public class MainActivity extends Activity {
         }, "apk-updater-check").start();
     }
 
+    /** AAA dark-card update progress & truthful verification sheet with smooth real-time animations. */
+    private final class UpdateProgressSheet {
+        final AlertDialog dialog;
+        final android.widget.ProgressBar bar;
+        final TextView tvStatus, tvBytes, tvSummary;
+        final TextView[] stepIcons = new TextView[4];
+        final TextView[] stepLabels = new TextView[4];
+        final LinearLayout actionRow;
+        final TextView btnPrimary, btnSecondary;
+        int currentProgress = 0;
+
+        UpdateProgressSheet(String tag, String assetName, boolean allowStop) {
+            LinearLayout root = new LinearLayout(MainActivity.this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(20), dp(16), dp(20), dp(16));
+
+            TextView tvTitle = new TextView(MainActivity.this);
+            tvTitle.setText("ASoftware Update — " + tag);
+            tvTitle.setTextSize(17.5f);
+            tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            tvTitle.setTextColor(0xfff5f5f7);
+            root.addView(tvTitle);
+
+            TextView tvAsset = new TextView(MainActivity.this);
+            tvAsset.setText(assetName);
+            tvAsset.setTextSize(12);
+            tvAsset.setTextColor(0xff98989f);
+            tvAsset.setPadding(0, dp(2), 0, dp(12));
+            root.addView(tvAsset);
+
+            // Progress card
+            LinearLayout progCard = makeCompatCard(0xff19191c, 0xff26262a);
+            progCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+            LinearLayout progHead = new LinearLayout(MainActivity.this);
+            progHead.setOrientation(LinearLayout.HORIZONTAL);
+            tvStatus = new TextView(MainActivity.this);
+            tvStatus.setText("Preparing…");
+            tvStatus.setTextSize(13);
+            tvStatus.setTypeface(Typeface.DEFAULT_BOLD);
+            tvStatus.setTextColor(0xff8cc4ff);
+            progHead.addView(tvStatus, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            tvBytes = new TextView(MainActivity.this);
+            tvBytes.setText("");
+            tvBytes.setTextSize(12);
+            tvBytes.setTextColor(0xffa1a1aa);
+            progHead.addView(tvBytes, new LinearLayout.LayoutParams(-2, -2));
+            progCard.addView(progHead);
+
+            bar = new android.widget.ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            bar.setProgress(0);
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff0a84ff));
+            bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff2c2c34));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(8));
+            blp.topMargin = dp(10);
+            progCard.addView(bar, blp);
+            root.addView(progCard);
+
+            // 4 Truthful Verification Steps Card
+            LinearLayout stepsCard = makeCompatCard(0xff19191c, 0xff26262a);
+            stepsCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+            String[] names = {
+                    "Check existing APK & SHA-256",
+                    "Download release APK",
+                    "Verify SHA-256 checksum",
+                    "Verify package & signing key"
+            };
+            for (int i = 0; i < 4; i++) {
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, dp(5), 0, dp(5));
+
+                TextView icon = new TextView(MainActivity.this);
+                icon.setText("○");
+                icon.setTextSize(14);
+                icon.setTypeface(Typeface.DEFAULT_BOLD);
+                icon.setTextColor(0xff636366);
+                icon.setGravity(Gravity.CENTER);
+                row.addView(icon, new LinearLayout.LayoutParams(dp(24), -2));
+
+                TextView lbl = new TextView(MainActivity.this);
+                lbl.setText(names[i]);
+                lbl.setTextSize(13);
+                lbl.setTextColor(0xff8e8e93);
+                row.addView(lbl, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                stepsCard.addView(row);
+                stepIcons[i] = icon;
+                stepLabels[i] = lbl;
+            }
+            LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(-1, -2);
+            sclp.topMargin = dp(10);
+            root.addView(stepsCard, sclp);
+
+            tvSummary = new TextView(MainActivity.this);
+            tvSummary.setTextSize(12);
+            tvSummary.setTextColor(0xffc7e6cf);
+            tvSummary.setVisibility(View.GONE);
+            tvSummary.setPadding(dp(12), dp(10), dp(12), dp(10));
+            android.graphics.drawable.GradientDrawable okBg = new android.graphics.drawable.GradientDrawable();
+            okBg.setColor(0xff142419);
+            okBg.setCornerRadius(dp(12));
+            okBg.setStroke(Math.max(1, dp(0.75f)), 0xff2c5e3b);
+            tvSummary.setBackground(okBg);
+            LinearLayout.LayoutParams sulp = new LinearLayout.LayoutParams(-1, -2);
+            sulp.topMargin = dp(10);
+            root.addView(tvSummary, sulp);
+
+            actionRow = new LinearLayout(MainActivity.this);
+            actionRow.setOrientation(LinearLayout.HORIZONTAL);
+            actionRow.setGravity(Gravity.END);
+            LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+            alp.topMargin = dp(14);
+
+            btnSecondary = new TextView(MainActivity.this);
+            btnSecondary.setText(allowStop ? "Stop" : "Close");
+            btnSecondary.setTextSize(13.5f);
+            btnSecondary.setTypeface(Typeface.DEFAULT_BOLD);
+            btnSecondary.setTextColor(0xffa1a1aa);
+            btnSecondary.setPadding(dp(16), dp(10), dp(16), dp(10));
+            actionRow.addView(btnSecondary);
+
+            btnPrimary = new TextView(MainActivity.this);
+            btnPrimary.setText("Install update");
+            btnPrimary.setTextSize(13.5f);
+            btnPrimary.setTypeface(Typeface.DEFAULT_BOLD);
+            btnPrimary.setTextColor(0xffffffff);
+            btnPrimary.setPadding(dp(18), dp(10), dp(18), dp(10));
+            android.graphics.drawable.GradientDrawable priBg = new android.graphics.drawable.GradientDrawable();
+            priBg.setColor(0xff0a84ff);
+            priBg.setCornerRadius(dp(11));
+            btnPrimary.setBackground(priBg);
+            btnPrimary.setVisibility(View.GONE);
+            LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(-2, -2);
+            pblp.leftMargin = dp(10);
+            actionRow.addView(btnPrimary, pblp);
+            root.addView(actionRow, alp);
+
+            dialog = new AlertDialog.Builder(MainActivity.this)
+                    .setView(root)
+                    .setCancelable(false)
+                    .show();
+        }
+
+        void animateProgress(int targetPermille) {
+            int clamped = Math.max(0, Math.min(1000, targetPermille));
+            if (clamped == currentProgress) {
+                return;
+            }
+            android.animation.ObjectAnimator anim = android.animation.ObjectAnimator.ofInt(
+                    bar, "progress", currentProgress, clamped);
+            anim.setDuration(180);
+            anim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            anim.start();
+            currentProgress = clamped;
+        }
+
+        private void popIcon(TextView icon) {
+            icon.setScaleX(0.6f);
+            icon.setScaleY(0.6f);
+            icon.setAlpha(0.2f);
+            icon.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200).start();
+        }
+
+        void setStage(int stage, String detail) {
+            if (detail != null && !detail.isEmpty()) {
+                tvStatus.setText(detail);
+            }
+            for (int i = 0; i < 4; i++) {
+                if (i < stage) {
+                    if (!"✓".equals(stepIcons[i].getText().toString())) {
+                        stepIcons[i].setText("✓");
+                        stepIcons[i].setTextColor(0xff30d158);
+                        stepLabels[i].setTextColor(0xffe8f5ec);
+                        popIcon(stepIcons[i]);
+                    }
+                } else if (i == stage && stage < 4) {
+                    stepIcons[i].setText("●");
+                    stepIcons[i].setTextColor(0xff0a84ff);
+                    stepLabels[i].setTextColor(0xfff5f5f7);
+                }
+            }
+            if (stage == ApkUpdater.STAGE_READY) {
+                animateProgress(1000);
+                bar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff30d158));
+                tvStatus.setTextColor(0xff6be38a);
+            }
+        }
+
+        void showVerifiedReady(String tag, ApkUpdater.VerifyResult res, Runnable onInstall, Runnable onLater) {
+            setStage(ApkUpdater.STAGE_READY, res.allGreen() ? "Verified & ready to install" : "Verification check");
+            tvSummary.setText(res.summaryLines(tag));
+            tvSummary.setAlpha(0f);
+            tvSummary.setVisibility(View.VISIBLE);
+            tvSummary.animate().alpha(1f).setDuration(220).start();
+            btnSecondary.setText("Later");
+            btnSecondary.setOnClickListener(v -> {
+                safeDismiss(dialog);
+                if (onLater != null) onLater.run();
+            });
+            if (res.error == null) {
+                btnPrimary.setText(res.signatureMatch ? "Install update" : "Open installer anyway");
+                btnPrimary.setAlpha(0f);
+                btnPrimary.setVisibility(View.VISIBLE);
+                btnPrimary.animate().alpha(1f).setDuration(220).start();
+                btnPrimary.setOnClickListener(v -> {
+                    safeDismiss(dialog);
+                    if (onInstall != null) onInstall.run();
+                });
+            }
+        }
+    }
+
+    /** Re-verifies an already-downloaded ready APK truthfully (real SHA-256 + signature) before installing. */
+    private void openVerifiedReadyInstall() {
+        ApkUpdater.ReadyUpdate ru = readyUpdate != null ? readyUpdate : ApkUpdater.loadReadyUpdate(this);
+        if (ru == null || ru.apkFile == null || !ru.apkFile.isFile()) {
+            readyUpdate = null;
+            showUpdate();
+            startVerifiedApkUpdate();
+            return;
+        }
+        UpdateProgressSheet sheet = new UpdateProgressSheet(ru.tag, ru.assetName, false);
+        sheet.btnSecondary.setOnClickListener(v -> safeDismiss(sheet.dialog));
+        sheet.setStage(ApkUpdater.STAGE_CHECK_CACHE, "Verifying already-downloaded APK…");
+        sheet.animateProgress(250);
+        new Thread(() -> {
+            try {
+                ApkUpdater.VerifyResult res = ApkUpdater.verifyExistingApk(this, ru.apkFile, ru.sha256,
+                        (stage, detail) -> runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                sheet.setStage(stage, detail);
+                                if (stage == ApkUpdater.STAGE_VERIFY_SHA) sheet.animateProgress(650);
+                                else if (stage == ApkUpdater.STAGE_VERIFY_PKG) sheet.animateProgress(900);
+                            }
+                        }));
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    if (res.error != null || !res.hashMatch) {
+                        safeDismiss(sheet.dialog);
+                        readyUpdate = null;
+                        new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-corrupt-clean").start();
+                        showUpdate();
+                        new AlertDialog.Builder(this)
+                                .setTitle("Downloaded update was damaged")
+                                .setMessage("The cached APK failed SHA-256 / integrity verification and was removed.\n\nWould you like to download a fresh copy now?")
+                                .setPositiveButton("Download fresh", (d, w) -> startVerifiedApkUpdate())
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                        return;
+                    }
+                    sheet.tvBytes.setText(String.format(java.util.Locale.US, "%.1f MB", ru.apkFile.length() / (1024.0 * 1024.0)));
+                    sheet.showVerifiedReady(ru.tag, res,
+                            () -> installOrRequestPermission(res.apkFile),
+                            () -> {
+                                ApkUpdater.postReadyInstallNotification(getApplicationContext(), ru.tag);
+                                showUpdate();
+                            });
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    safeDismiss(sheet.dialog);
+                    readyUpdate = null;
+                    new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-verify-err").start();
+                    showUpdate();
+                    Toast.makeText(this, "Verification failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "apk-ready-reverify").start();
+    }
+
     private void beginVerifiedApkDownload(ApkUpdater.ReleaseAsset asset) {
         if (ApkUpdater.isDownloadActive()) {
             Toast.makeText(this, "An update download is already in progress.", Toast.LENGTH_SHORT).show();
             return;
         }
-        AlertDialog progress = new AlertDialog.Builder(this)
-                .setTitle("Downloading " + asset.tag)
-                .setMessage("Downloading " + asset.assetName + "…\n(Progress is also shown in the status bar notification.)")
-                .setCancelable(false)
-                .setNegativeButton("Stop", (d, w) -> ApkUpdater.requestStopDownload(this))
-                .show();
+        UpdateProgressSheet sheet = new UpdateProgressSheet(asset.tag, asset.assetName, true);
+        sheet.btnSecondary.setOnClickListener(v -> ApkUpdater.requestStopDownload(this));
         new Thread(() -> {
             try {
-                ApkUpdater.VerifyResult res = ApkUpdater.downloadAndVerify(this, asset, (done, total) ->
-                        runOnUiThread(() -> {
+                ApkUpdater.VerifyResult res = ApkUpdater.downloadAndVerify(
+                        this,
+                        asset,
+                        (done, total) -> runOnUiThread(() -> {
                             if (!isFinishing() && !isDestroyed()) {
-                                String pct = total > 0 ? (done * 100 / total) + "% (" + (done >> 20) + " / " + (total >> 20) + " MB)"
-                                        : (done >> 20) + " MB";
-                                progress.setMessage("Downloading " + asset.assetName + "\n" + pct);
+                                if (total > 0) {
+                                    int permille = (int) Math.min(850, (done * 850L) / total);
+                                    sheet.animateProgress(Math.max(50, permille));
+                                    sheet.tvBytes.setText(String.format(java.util.Locale.US,
+                                            "%d%% · %.1f / %.1f MB",
+                                            (int) ((done * 100L) / total),
+                                            done / (1024.0 * 1024.0),
+                                            total / (1024.0 * 1024.0)));
+                                } else {
+                                    sheet.tvBytes.setText(String.format(java.util.Locale.US, "%.1f MB", done / (1024.0 * 1024.0)));
+                                }
+                            }
+                        }),
+                        (stage, detail) -> runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                sheet.setStage(stage, detail);
+                                if (stage == ApkUpdater.STAGE_CHECK_CACHE) sheet.animateProgress(40);
+                                else if (stage == ApkUpdater.STAGE_VERIFY_SHA) sheet.animateProgress(900);
+                                else if (stage == ApkUpdater.STAGE_VERIFY_PKG) sheet.animateProgress(960);
                             }
                         }));
+                readyUpdate = ApkUpdater.loadReadyUpdate(this);
                 runOnUiThread(() -> {
-                    safeDismiss(progress);
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
-                    AlertDialog.Builder b = new AlertDialog.Builder(this)
-                            .setTitle(res.allGreen() ? "Verification passed" : "Verification check")
-                            .setMessage(res.summaryLines(asset.tag))
-                            .setNegativeButton("Cancel", (d2, w2) ->
-                                    new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-cancel").start());
-                    if (res.error == null) {
-                        String btn = res.signatureMatch ? "Install update" : "Open installer anyway";
-                        b.setPositiveButton(btn, (d2, w2) -> installOrRequestPermission(res.apkFile));
-                    }
-                    b.show();
+                    showUpdate();
+                    sheet.showVerifiedReady(asset.tag, res,
+                            () -> installOrRequestPermission(res.apkFile),
+                            () -> {
+                                if (res.error == null) {
+                                    ApkUpdater.postReadyInstallNotification(getApplicationContext(), asset.tag);
+                                }
+                                showUpdate();
+                            });
                 });
             } catch (ApkUpdater.DownloadStoppedException stopped) {
                 runOnUiThread(() -> {
-                    safeDismiss(progress);
+                    safeDismiss(sheet.dialog);
                     if (!isFinishing() && !isDestroyed()) {
                         promptUnfinishedUpdate(asset);
                     }
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    safeDismiss(progress);
+                    safeDismiss(sheet.dialog);
                     if (!isFinishing() && !isDestroyed()) {
                         new AlertDialog.Builder(this)
                                 .setTitle("Update failed")

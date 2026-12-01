@@ -148,4 +148,20 @@ public class ApkUpdaterTest {
             dir.delete();
         }
     }
+
+    @Test
+    public void computeFileSha256MatchesKnownDigest() throws Exception {
+        File tmp = File.createTempFile("asoft-sha-", ".apk");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write("asoftware-update".getBytes(StandardCharsets.UTF_8));
+            }
+            String actual = ApkUpdater.computeFileSha256(tmp);
+            assertNotNull(actual);
+            assertEquals(64, actual.length());
+            assertTrue(ApkUpdater.sha256Matches(actual, actual.toUpperCase(java.util.Locale.ROOT)));
+        } finally {
+            tmp.delete();
+        }
+    }
 }

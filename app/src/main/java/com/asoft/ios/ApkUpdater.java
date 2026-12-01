@@ -229,6 +229,38 @@ final class ApkUpdater {
     private static final String KEY_SHA = "pending_sha";
     private static final String KEY_SIZE = "pending_size";
 
+    private static final String KEY_READY = "ready_verified";
+    private static final String KEY_READY_TAG = "ready_tag";
+    private static final String KEY_READY_NAME = "ready_name";
+    private static final String KEY_READY_SHA = "ready_sha";
+    private static final String KEY_READY_SIZE = "ready_size";
+
+    static final int STAGE_CHECK_CACHE = 0;
+    static final int STAGE_DOWNLOADING = 1;
+    static final int STAGE_VERIFY_SHA = 2;
+    static final int STAGE_VERIFY_PKG = 3;
+    static final int STAGE_READY = 4;
+
+    interface StageCb {
+        void onStage(int stage, String detail);
+    }
+
+    static final class ReadyUpdate {
+        final String tag;
+        final String assetName;
+        final String sha256;
+        final long sizeBytes;
+        final File apkFile;
+
+        ReadyUpdate(String tag, String assetName, String sha256, long sizeBytes, File apkFile) {
+            this.tag = tag;
+            this.assetName = assetName;
+            this.sha256 = sha256;
+            this.sizeBytes = sizeBytes;
+            this.apkFile = apkFile;
+        }
+    }
+
     static void savePendingDownload(Context c, ReleaseAsset asset) {
         if (c == null || asset == null) {
             return;
@@ -247,7 +279,93 @@ final class ApkUpdater {
         if (c == null) {
             return;
         }
-        c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE).edit().clear().commit();
+        c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE).edit()
+                .remove(KEY_PENDING)
+                .remove(KEY_TAG)
+                .remove(KEY_NAME)
+                .remove(KEY_URL)
+                .remove(KEY_SHA)
+                .remove(KEY_SIZE)
+                .commit();
+    }
+
+    static void saveReadyUpdate(Context c, String tag, String assetName, String sha256, long sizeBytes) {
+        if (c == null || sha256 == null || sha256.isEmpty()) {
+            return;
+        }
+        c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_READY, true)
+                .putString(KEY_READY_TAG, tag == null ? "" : tag)
+                .putString(KEY_READY_NAME, assetName == null ? APK_FILE_NAME : assetName)
+                .putString(KEY_READY_SHA, sha256)
+                .putLong(KEY_READY_SIZE, sizeBytes)
+                .commit();
+    }
+
+    static void clearReadyUpdate(Context c) {
+        if (c == null) {
+            return;
+        }
+        c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE).edit()
+                .remove(KEY_READY)
+                .remove(KEY_READY_TAG)
+                .remove(KEY_READY_NAME)
+                .remove(KEY_READY_SHA)
+                .remove(KEY_READY_SIZE)
+                .commit();
+        clearReadyInstallNotification(c);
+    }
+
+    static ReadyUpdate loadReadyUpdate(Context c) {
+        if (c == null) {
+            return null;
+        }
+        android.content.SharedPreferences p = c.getSharedPreferences(PREFS_STATE, Context.MODE_PRIVATE);
+        if (!p.getBoolean(KEY_READY, false)) {
+            return null;
+        }
+        File f = new File(ShareProvider.dir(c), APK_FILE_NAME);
+        if (!f.isFile() || f.length() <= 0) {
+            clearReadyUpdate(c);
+            return null;
+        }
+        return new ReadyUpdate(
+                p.getString(KEY_READY_TAG, ""),
+                p.getString(KEY_READY_NAME, APK_FILE_NAME),
+                p.getString(KEY_READY_SHA, ""),
+                p.getLong(KEY_READY_SIZE, f.length()),
+                f);
+    }
+
+    /**
+     * Re-verifies an already-downloaded APK on disk (real SHA-256 hash, ZIP structure, package name,
+     * and signing certificate). Returns null if the APK is missing, corrupted, or already installed,
+     * automatically cleaning up corrupted/obsolete files.
+     */
+    static ReadyUpdate verifyReadyUpdateOnDisk(Context c) {
+        ReadyUpdate ru = loadReadyUpdate(c);
+        if (ru == null) {
+            return null;
+        }
+        String installed = UpdateCheck.version(c);
+        if (ru.tag != null && !ru.tag.isEmpty() && !UpdateCheck.newer(ru.tag, installed)) {
+            // Update was already installed — clean up leftover APK & notification
+            clearReadyUpdate(c);
+            clearCache(c);
+            return null;
+        }
+        try {
+            VerifyResult vr = verifyExistingApk(c, ru.apkFile, ru.sha256, null);
+            if (vr != null && vr.error == null && vr.hashMatch) {
+                return ru;
+            }
+        } catch (Exception ignored) {
+            // fall through to cleanup
+        }
+        AppLog.note(c, "updater: cached ready APK failed integrity/hash check — removing damaged file");
+        clearReadyUpdate(c);
+        clearCache(c);
+        return null;
     }
 
     static ReleaseAsset loadPendingDownload(Context c) {
@@ -295,7 +413,34 @@ final class ApkUpdater {
         return new long[] {removed, freed};
     }
 
+    /** Deletes only leftover .part files and unverified .apk files, preserving a verified ready-to-install update.apk. */
+    static void clearStaleCache(Context c) {
+        if (c == null || isDownloadActive()) {
+            return;
+        }
+        File dir = ShareProvider.dir(c);
+        ReadyUpdate validReady = verifyReadyUpdateOnDisk(c);
+        File[] files = dir != null ? dir.listFiles() : null;
+        if (files == null) {
+            return;
+        }
+        for (File f : files) {
+            String n = f.getName();
+            if (!f.isFile()) {
+                continue;
+            }
+            if (n.endsWith(".apk.part")) {
+                f.delete();
+            } else if (n.endsWith(".apk")) {
+                if (validReady == null || !f.getName().equals(APK_FILE_NAME)) {
+                    f.delete();
+                }
+            }
+        }
+    }
+
     static void clearCache(Context c) {
+        clearReadyUpdate(c);
         long[] res = clearCacheDir(ShareProvider.dir(c));
         if (res[0] > 0) {
             AppLog.note(c, String.format(java.util.Locale.ROOT,
@@ -305,7 +450,9 @@ final class ApkUpdater {
 
     static final String ACTION_STOP_DOWNLOAD = "com.asoft.ios.ACTION_STOP_APK_DOWNLOAD";
     private static final String NOTE_CHANNEL = "apk_update";
+    private static final String READY_CHANNEL = "apk_update_ready";
     private static final int NOTE_ID = 42;
+    private static final int READY_NOTE_ID = 44;
     private static volatile boolean activeCancelled;
     private static volatile HttpURLConnection activeConn;
 
@@ -355,6 +502,7 @@ final class ApkUpdater {
                     android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
             android.app.Notification.Builder n = new android.app.Notification.Builder(c, NOTE_CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setColor(0xff0a84ff)
                     .setContentTitle("Downloading ASoftware " + tag)
                     .setContentText(text)
                     .setContentIntent(open)
@@ -378,13 +526,116 @@ final class ApkUpdater {
         });
     }
 
+    /** Posts a blue system status-bar notification reminding the user to install their verified downloaded update. */
+    static void postReadyInstallNotification(Context c, String tag) {
+        if (c == null || tag == null || tag.isEmpty()) {
+            return;
+        }
+        Quiet.run(c, "apk ready install notification", () -> {
+            android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
+            if (nm == null) {
+                return;
+            }
+            nm.createNotificationChannel(new android.app.NotificationChannel(
+                    READY_CHANNEL, "Update ready to install", android.app.NotificationManager.IMPORTANCE_DEFAULT));
+            Intent installIntent = new Intent(c, MainActivity.class)
+                    .putExtra(MainActivity.EXTRA_INSTALL_READY_UPDATE, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            android.app.PendingIntent installPi = android.app.PendingIntent.getActivity(
+                    c, 44, installIntent,
+                    android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            android.app.Notification.Builder n = new android.app.Notification.Builder(c, READY_CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setColor(0xff0a84ff)
+                    .setContentTitle("Install your update (" + tag + ")")
+                    .setContentText("Downloaded & SHA-256 verified. Tap to install now.")
+                    .setContentIntent(installPi)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .addAction(new android.app.Notification.Action.Builder(null, "Install now", installPi).build());
+            nm.notify(READY_NOTE_ID, n.build());
+        });
+    }
+
+    static void clearReadyInstallNotification(Context c) {
+        if (c == null) {
+            return;
+        }
+        Quiet.run(c, "clear apk ready notification", () -> {
+            android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
+            if (nm != null) {
+                nm.cancel(READY_NOTE_ID);
+            }
+        });
+    }
+
+    /** Computes the real SHA-256 hex digest of an existing file on disk. */
+    static String computeFileSha256(File f) throws Exception {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                sha.update(buf, 0, n);
+            }
+        }
+        return hex(sha.digest());
+    }
+
+    /** Truthfully verifies an already-downloaded APK on disk (SHA-256, ZIP structure, package name, signing key). */
+    static VerifyResult verifyExistingApk(Context c, File apk, String expectedSha256, StageCb stageCb) throws Exception {
+        if (stageCb != null) {
+            stageCb.onStage(STAGE_VERIFY_SHA, "Computing SHA-256 checksum…");
+        }
+        String actualSha = computeFileSha256(apk);
+        return finishVerification(c, apk, actualSha, expectedSha256, stageCb);
+    }
+
     static VerifyResult downloadAndVerify(Context c, ReleaseAsset asset, ProgressCb cb) throws Exception {
+        return downloadAndVerify(c, asset, cb, null);
+    }
+
+    static VerifyResult downloadAndVerify(Context c, ReleaseAsset asset, ProgressCb cb, StageCb stageCb) throws Exception {
         activeCancelled = false;
-        savePendingDownload(c, asset);
         File dir = ShareProvider.dir(c);
         dir.mkdirs();
         File out = new File(dir, APK_FILE_NAME);
         File tmp = new File(dir, APK_FILE_NAME + ".part");
+
+        // Step 0: Check if this exact release is already downloaded & undamaged on disk (SHA-256 verified)
+        if (stageCb != null) {
+            stageCb.onStage(STAGE_CHECK_CACHE, "Checking for already-downloaded APK & hash…");
+        }
+        ReadyUpdate existing = loadReadyUpdate(c);
+        if (existing != null && out.isFile() && out.length() > 0
+                && asset.tag != null && asset.tag.equals(existing.tag)
+                && (asset.sizeBytes <= 0 || out.length() == asset.sizeBytes)) {
+            String expected = asset.expectedSha256 != null ? asset.expectedSha256 : existing.sha256;
+            try {
+                VerifyResult cachedRes = verifyExistingApk(c, out, expected, stageCb);
+                if (cachedRes.error == null && cachedRes.hashMatch) {
+                    if (cb != null) {
+                        cb.onProgress(out.length(), out.length());
+                    }
+                    if (stageCb != null) {
+                        stageCb.onStage(STAGE_READY, "Existing download verified — ready to install");
+                    }
+                    saveReadyUpdate(c, asset.tag, asset.assetName, cachedRes.actualSha256, out.length());
+                    postReadyInstallNotification(c, asset.tag);
+                    return cachedRes;
+                }
+            } catch (Exception ignored) {
+                // damaged cached file -> fall through to fresh download
+            }
+            out.delete();
+            clearReadyUpdate(c);
+        }
+
+        // Step 1: Fresh download with real-time progress + streaming SHA-256
+        if (stageCb != null) {
+            stageCb.onStage(STAGE_DOWNLOADING, "Downloading " + asset.assetName + "…");
+        }
+        savePendingDownload(c, asset);
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
 
         postDownloadNotification(c, asset.tag, 0, asset.sizeBytes);
@@ -419,7 +670,7 @@ final class ApkUpdater {
                     sha.update(buf, 0, n);
                     done += n;
                     long now = System.currentTimeMillis();
-                    if (now - lastCb >= 300 || done == total) {
+                    if (now - lastCb >= 200 || done == total) {
                         lastCb = now;
                         postDownloadNotification(c, asset.tag, done, total);
                         if (cb != null) {
@@ -448,9 +699,32 @@ final class ApkUpdater {
             clearDownloadNotification(c);
         }
 
+        // Step 2 & 3: Real SHA-256 & Android package/signature verification
+        if (stageCb != null) {
+            stageCb.onStage(STAGE_VERIFY_SHA, "Verifying SHA-256 checksum…");
+        }
         String actualSha = hex(sha.digest());
-        boolean hashChecked = asset.expectedSha256 != null;
-        boolean hashMatch = !hashChecked || sha256Matches(actualSha, asset.expectedSha256);
+        VerifyResult res = finishVerification(c, out, actualSha, asset.expectedSha256, stageCb);
+        if (res.error == null) {
+            saveReadyUpdate(c, asset.tag, asset.assetName, actualSha, out.length());
+            postReadyInstallNotification(c, asset.tag);
+            if (stageCb != null) {
+                stageCb.onStage(STAGE_READY, "Verified & ready to install");
+            }
+        } else {
+            out.delete();
+            clearReadyUpdate(c);
+        }
+        return res;
+    }
+
+    private static VerifyResult finishVerification(Context c, File out, String actualSha, String expectedSha256,
+                                                   StageCb stageCb) throws Exception {
+        boolean hashChecked = expectedSha256 != null;
+        boolean hashMatch = !hashChecked || sha256Matches(actualSha, expectedSha256);
+        if (stageCb != null) {
+            stageCb.onStage(STAGE_VERIFY_PKG, "Verifying APK archive & signing key…");
+        }
         boolean zipValid = isValidApkZip(out);
 
         PackageManager pm = c.getPackageManager();
