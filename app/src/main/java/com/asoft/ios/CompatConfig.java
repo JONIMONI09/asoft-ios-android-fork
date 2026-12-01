@@ -101,6 +101,15 @@ final class CompatConfig {
             return c;
         }
 
+        /** Issue #92 A/B Stock 0.1.7: Developer Mode unlocked with Vanilla 0.1.7 fallback (zero shims/LD_PRELOAD). */
+        static Config issue92Stock017() {
+            Config c = safeDefaults();
+            c.devUnlockGuards = true;
+            c.vanillaFallback = true;
+            c.keepCrashLogs = true;
+            return c;
+        }
+
         /**
          * Setup-safe & fast daily preset for known Issue #92 Snapdragon/KGSL GPUs.
          * Keeps lazySurfacesOff = false (prevents 65,530 vm.max_map_count crashes) and keeps

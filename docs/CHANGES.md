@@ -246,6 +246,10 @@
     - **Atomic `fsync`-Backed `SettingsStore`:** Persists all logging, compatibility, performance, update-channel, memory-cleaner, and setup preferences into `files/asoft-settings.properties` using atomic `.tmp` + `fsync` + `rename`. `AsoftApp.onCreate()` calls `SettingsStore.restoreIfNeeded(this)` before loading configs so any preferences lost or zeroed after an app update or F2FS hard reboot are automatically restored.
     - **Preserve Underlying Logging Switches:** `CompatConfig.save()` no longer overwrites individual logging preferences (`kgslTrace`, `syncLogging`, `verboseEngineLogs`, `keepCrashLogs`) when `Enable logging` is toggled OFF, so turning logging back ON restores the user's exact selections.
     - **Explicit `Save settings` Button in `LogsActivity`:** Added a **`Save settings`** button in **Extra logging & tools** alongside automatic saving on every toggle.
+34. **Developer Mode `Stock 0.1.7` Preset & Active Start Verification (`CompatConfig.java`, `MainActivity.java`, `CompatConfigTest.java`):**
+    - Added `CompatConfig.Config.issue92Stock017()` and a **`Stock 0.1.7`** preset button in Developer Mode (`showCompat26Dialog()`), allowing clean shim-free / `LD_PRELOAD`-free stock 0.1.7 testing alongside `4 OFF`, `FeatGuard`, and `Multi-VMA`.
+    - Added live `"Active at next start: ..."` readout and running-iOS restart warning inside the Developer Mode card and preset save toasts.
+
 
 
 

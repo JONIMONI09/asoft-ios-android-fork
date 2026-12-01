@@ -3882,7 +3882,8 @@ public class MainActivity extends Activity {
 
             TextView devBody = new TextView(this);
             devBody.setText("Disabling required guards on affected Snapdragon GPUs may freeze/reboot the device. "
-                    + "Exiting Developer Mode restores all options to safe defaults and re-locks all 4 guards ON.");
+                    + "Active at next start: " + CompatConfig.summary(cfg)
+                    + (Guest.running() ? "\n⚠ iOS is currently running — turn off & start again to apply." : ""));
             devBody.setTextSize(11.8f);
             devBody.setTextColor(0xffffb4ae);
             devBody.setPadding(0, dp(5), 0, dp(10));
@@ -3890,23 +3891,23 @@ public class MainActivity extends Activity {
 
             LinearLayout presetRow = new LinearLayout(this);
             presetRow.setOrientation(LinearLayout.HORIZONTAL);
-            String[] pNames = {"Run 1: 4 OFF", "Run 2: FeatGuard", "Run 3: Multi-VMA"};
-            TextView[] pBtns = new TextView[3];
-            for (int pi = 0; pi < 3; pi++) {
+            String[] pNames = {"4 OFF", "FeatGuard", "Multi-VMA", "Stock 0.1.7"};
+            TextView[] pBtns = new TextView[4];
+            for (int pi = 0; pi < 4; pi++) {
                 TextView pb = new TextView(this);
                 pb.setText(pNames[pi]);
-                pb.setTextSize(11.5f);
+                pb.setTextSize(11f);
                 pb.setTypeface(Typeface.DEFAULT_BOLD);
                 pb.setTextColor(0xfff2f2f7);
                 pb.setGravity(Gravity.CENTER);
-                pb.setPadding(dp(6), dp(9), dp(6), dp(9));
+                pb.setPadding(dp(4), dp(9), dp(4), dp(9));
                 android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
                 bg.setColor(0xff232328);
                 bg.setCornerRadius(dp(10));
                 bg.setStroke(Math.max(1, dp(0.75f)), 0xff44444c);
                 pb.setBackground(bg);
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, -2, 1f);
-                if (pi > 0) plp.leftMargin = dp(6);
+                if (pi > 0) plp.leftMargin = dp(5);
                 presetRow.addView(pb, plp);
                 pBtns[pi] = pb;
             }
@@ -3932,23 +3933,32 @@ public class MainActivity extends Activity {
             dclp.bottomMargin = dp(6);
             listBox.addView(devCard, dclp);
 
+            String restartHint = Guest.running()
+                    ? " Turn off & start iOS 26 again to apply."
+                    : " Launch iOS 26 to test.";
             pBtns[0].setOnClickListener(v -> {
                 CompatConfig.save(this, CompatConfig.Config.issue92TestRun1AllOff());
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
-                Toast.makeText(this, "Saved Run 1 (all 4 guards OFF + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Saved Run 1 (4 guards OFF + KGSL trace & O_SYNC ON)." + restartHint, Toast.LENGTH_LONG).show();
             });
             pBtns[1].setOnClickListener(v -> {
                 CompatConfig.save(this, CompatConfig.Config.issue92TestRun2FeatureGuardOnly());
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
-                Toast.makeText(this, "Saved Run 2 (Feature Guard only + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Saved Run 2 (Feature Guard only + KGSL trace & O_SYNC ON)." + restartHint, Toast.LENGTH_LONG).show();
             });
             pBtns[2].setOnClickListener(v -> {
                 CompatConfig.save(this, CompatConfig.Config.issue92TestRun3MultiVmaOnly());
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
-                Toast.makeText(this, "Saved Run 3 (Multi-VMA Bounce only + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Saved Run 3 (Multi-VMA Bounce only + KGSL trace & O_SYNC ON)." + restartHint, Toast.LENGTH_LONG).show();
+            });
+            pBtns[3].setOnClickListener(v -> {
+                CompatConfig.save(this, CompatConfig.Config.issue92Stock017());
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showSettings();
+                Toast.makeText(this, "Saved Stock 0.1.7 (all shims & LD_PRELOAD disabled)." + restartHint, Toast.LENGTH_LONG).show();
             });
             bRelock.setOnClickListener(v -> {
                 CompatConfig.exitDevMode(this);
