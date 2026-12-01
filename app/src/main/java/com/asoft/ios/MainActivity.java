@@ -452,6 +452,12 @@ public class MainActivity extends Activity {
         footer.setGravity(Gravity.CENTER);
         footer.setLayoutParams(top(new LinearLayout.LayoutParams(-1, -2), dp(26)));
 
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.window.OnBackInvokedCallback cb = this::handleHomeBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+            homeBackCallback = cb;
+        }
         registerStopDownloadReceiver();
 
         boolean downloadFromIntent = false;
@@ -467,6 +473,8 @@ public class MainActivity extends Activity {
                 ApkUpdater.ReleaseAsset unfinished = ApkUpdater.loadPendingDownload(this);
                 if (unfinished != null) {
                     promptUnfinishedUpdate(unfinished);
+                } else if (UpdateCheck.shouldAutoShowWhatsNew(this)) {
+                    box.post(() -> showWhatsNewDialog(false));
                 }
             }
         }
@@ -474,6 +482,25 @@ public class MainActivity extends Activity {
         if (!downloadFromIntent && !ApkUpdater.isDownloadActive()) {
             verifyReadyUpdateAsync();
         }
+    }
+
+    private Object homeBackCallback;
+    private long lastBackPressMs;
+
+    private void handleHomeBack() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastBackPressMs <= 2000L) {
+            finish();
+        } else {
+            lastBackPressMs = now;
+            Toast.makeText(this, "Press back again to exit", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleHomeBack();
     }
 
     private void verifyReadyUpdateAsync() {
@@ -554,6 +581,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && homeBackCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (android.window.OnBackInvokedCallback) homeBackCallback);
+            homeBackCallback = null;
+        }
         try {
             unregisterReceiver(stopApkDownloadReceiver);
         } catch (IllegalArgumentException ignored) {
@@ -806,35 +838,232 @@ public class MainActivity extends Activity {
     }
 
     private void showUpdateDialog() {
-        String[] choices = {"Upstream (alpersamur3)", "Fork CI (JONIMONI09)", "Off"};
-        int current = !UpdateCheck.enabled(this) ? 2 : UpdateCheck.useForkChannel(this) ? 1 : 0;
-        new AlertDialog.Builder(this)
-                .setTitle("Update channel")
-                .setSingleChoiceItems(choices, current, (d, which) -> {
-                    boolean switchingStream = which != 2 && current != 2 && which != current;
-                    d.dismiss();
-                    if (switchingStream) {
-                        new AlertDialog.Builder(this)
-                                .setTitle("Different signing key warning")
-                                .setMessage("Switching between Upstream (alpersamur3) and Fork CI (JONIMONI09) uses a "
-                                        + "different Android signing key. Android will require uninstalling the current app "
-                                        + "first, which deletes app data unless you back it up beforehand.\n\nSwitch channel anyway?")
-                                .setPositiveButton("Switch channel", (d2, w2) -> applyUpdateChannel(which))
-                                .setNegativeButton("Cancel", null)
-                                .show();
+        final int current = !UpdateCheck.enabled(this) ? 2 : UpdateCheck.useForkChannel(this) ? 1 : 0;
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(22), dp(18), dp(18), dp(8));
+        TextView titleTxt = new TextView(this);
+        titleTxt.setText("Updates");
+        titleTxt.setTextSize(18.5f);
+        titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTxt.setTextColor(0xfff5f5f7);
+        titleRow.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView verPill = makeCompatBadge("v" + UpdateCheck.version(this), 0xff8cc4ff, 0x220a84ff, 0x550a84ff);
+        titleRow.addView(verPill);
+
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(dp(18), dp(6), dp(18), dp(16));
+
+        // Card 1: Update channel selector
+        addCompatSectionHeader(listBox, "UPDATE CHANNEL", 4);
+        LinearLayout chCard = makeCompatCard(0xff19191c, 0xff26262a);
+        String[] chTitles = {"Fork CI (JONIMONI09)", "Upstream (alpersamur3)", "Off"};
+        String[] chSubs = {
+                "Latest fork test builds with Issue #92 & UX updates",
+                "Official upstream releases (different signing key)",
+                "Disable automatic update checks & notifications"
+        };
+        int[] chMap = {1, 0, 2}; // map row index -> applyUpdateChannel(which)
+        for (int i = 0; i < 3; i++) {
+            final int which = chMap[i];
+            if (i > 0) {
+                View div = new View(this);
+                div.setBackgroundColor(LINE);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
+                dlp.leftMargin = dp(14);
+                dlp.rightMargin = dp(14);
+                chCard.addView(div, dlp);
+            }
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setMinimumHeight(dp(54));
+            r.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(0, 0, dp(10), 0);
+            TextView t = new TextView(this);
+            t.setText(chTitles[i]);
+            t.setTextSize(14);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextColor(0xfff2f2f7);
+            col.addView(t);
+            TextView s = new TextView(this);
+            s.setText(chSubs[i]);
+            s.setTextSize(11.5f);
+            s.setTextColor(0xffa1a1aa);
+            s.setPadding(0, dp(2), 0, 0);
+            col.addView(s);
+            r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView chk = new TextView(this);
+            chk.setText(current == which ? "✓" : "");
+            chk.setTextSize(16);
+            chk.setTypeface(Typeface.DEFAULT_BOLD);
+            chk.setTextColor(0xff0a84ff);
+            r.addView(chk);
+            r.setOnClickListener(v -> {
+                boolean switchingStream = which != 2 && current != 2 && which != current;
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                if (switchingStream) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Different signing key warning")
+                            .setMessage("Switching between Upstream (alpersamur3) and Fork CI (JONIMONI09) uses a "
+                                    + "different Android signing key. Android will require uninstalling the current app "
+                                    + "first, which deletes app data unless you back it up beforehand.\n\nSwitch channel anyway?")
+                            .setPositiveButton("Switch channel", (d2, w2) -> applyUpdateChannel(which))
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                } else {
+                    applyUpdateChannel(which);
+                }
+            });
+            chCard.addView(r);
+        }
+        listBox.addView(chCard);
+
+        // Card 2: What's New & Update Actions
+        addCompatSectionHeader(listBox, "WHAT'S NEW & ACTIONS", 14);
+        LinearLayout actCard = makeCompatCard(0xff19191c, 0xff26262a);
+        android.widget.Switch swWhatsNew = addPerfCardSwitch(actCard, false,
+                "Show What's New after updates",
+                "Displays a short verified summary of changes once after installing an update.",
+                null, 0, UpdateCheck.showWhatsNewEnabled(this));
+        swWhatsNew.setOnCheckedChangeListener((btn, isChecked) -> {
+            UpdateCheck.setShowWhatsNewEnabled(this, isChecked);
+            Toast.makeText(this, isChecked
+                    ? "What's New enabled for future updates"
+                    : "What's New hidden for future updates", Toast.LENGTH_SHORT).show();
+        });
+
+        String[][] actions = {
+                {"View What's New", "Read what changed in this installed version"},
+                {"Check & download now", "Checks for an update or verifies an existing download"},
+                {"Open GitHub releases", "View all releases in your browser"}
+        };
+        for (int i = 0; i < actions.length; i++) {
+            final int idx = i;
+            View div = new View(this);
+            div.setBackgroundColor(LINE);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
+            dlp.leftMargin = dp(14);
+            dlp.rightMargin = dp(14);
+            actCard.addView(div, dlp);
+
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setMinimumHeight(dp(52));
+            r.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(0, 0, dp(10), 0);
+            TextView t = new TextView(this);
+            t.setText(actions[i][0]);
+            t.setTextSize(14);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextColor(i == 1 ? LINK : 0xfff2f2f7);
+            col.addView(t);
+            TextView s = new TextView(this);
+            s.setText(actions[i][1]);
+            s.setTextSize(11.5f);
+            s.setTextColor(0xffa1a1aa);
+            s.setPadding(0, dp(2), 0, 0);
+            col.addView(s);
+            r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView chev = new TextView(this);
+            chev.setText("›");
+            chev.setTextSize(18);
+            chev.setTextColor(0xff636366);
+            r.addView(chev);
+            r.setOnClickListener(v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                if (idx == 0) {
+                    showWhatsNewDialog(true);
+                } else if (idx == 1) {
+                    if (readyUpdate != null && readyUpdate.apkFile != null && readyUpdate.apkFile.isFile()) {
+                        openVerifiedReadyInstall();
                     } else {
-                        applyUpdateChannel(which);
+                        startVerifiedApkUpdate();
                     }
-                })
-                .setPositiveButton("Download & Install", (d, w) -> startVerifiedApkUpdate())
-                .setNeutralButton("Open releases", (d, w) -> {
+                } else {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(UpdateCheck.releasePage(this))));
                     } catch (android.content.ActivityNotFoundException e) {
                         Toast.makeText(this, UpdateCheck.releasePage(this), Toast.LENGTH_LONG).show();
                     }
-                })
+                }
+            });
+            actCard.addView(r);
+        }
+        listBox.addView(actCard);
+
+        ScrollView sc = new ScrollView(this);
+        sc.addView(listBox);
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setCustomTitle(titleRow)
+                .setView(sc)
                 .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /** Shows the CI-verified What's New release notes bundled in assets/whats_new.txt. */
+    private void showWhatsNewDialog(boolean manual) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        String notes = UpdateCheck.readBundledWhatsNew(this);
+        if (notes.isEmpty()) {
+            if (manual) {
+                notes = "No bundled release notes found in this local build.\n\n"
+                        + "CI builds automatically generate and verify What's New from git commits.";
+            } else {
+                UpdateCheck.markWhatsNewSeen(this);
+                return;
+            }
+        }
+        UpdateCheck.markWhatsNewSeen(this);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(16), dp(20), dp(12));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleTxt = new TextView(this);
+        titleTxt.setText("What's New");
+        titleTxt.setTextSize(19);
+        titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTxt.setTextColor(0xfff5f5f7);
+        head.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(makeCompatBadge("v" + UpdateCheck.version(this), 0xff6be38a, 0x2230d158, 0x5530d158));
+        root.addView(head);
+
+        LinearLayout card = makeCompatCard(0xff19191c, 0xff26262a);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView body = new TextView(this);
+        body.setText(notes);
+        body.setTextSize(13);
+        body.setTextColor(0xffe5e5ea);
+        body.setLineSpacing(dp(3), 1f);
+        card.addView(body);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.topMargin = dp(12);
+        root.addView(card, clp);
+
+        ScrollView sc = new ScrollView(this);
+        sc.addView(root);
+        new AlertDialog.Builder(this)
+                .setView(sc)
+                .setPositiveButton("Got it", null)
+                .setNeutralButton("Hide future What's New", (d, w) -> {
+                    UpdateCheck.setShowWhatsNewEnabled(this, false);
+                    Toast.makeText(this, "What's New hidden for future updates (re-enable anytime under Settings > Updates).", Toast.LENGTH_LONG).show();
+                })
                 .show();
     }
 
@@ -1440,6 +1669,21 @@ public class MainActivity extends Activity {
         titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
         titleTxt.setTextColor(0xfff2f2f7);
         titleRow.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView perfHelp = Ui.link(this, " ? ", Ui.LINK, v -> new AlertDialog.Builder(this)
+                .setTitle("About performance settings")
+                .setMessage("Presets:\n"
+                        + "• Balanced Fast: Best mix of smooth UI and low heat.\n"
+                        + "• Max Gaming: Highest JIT cache and responsiveness (best on 12–16 GB RAM).\n"
+                        + "• Stock: Original default settings.\n\n"
+                        + "Scope badges:\n"
+                        + "• LIVE: Applies immediately.\n"
+                        + "• NEXT START: Applies next time you start or resume.\n"
+                        + "• COLD BOOT: Applies only on a fresh boot (saves keep their vCPUs).")
+                .setPositiveButton("OK", null)
+                .show());
+        perfHelp.setTextSize(17.5f);
+        perfHelp.setTypeface(Typeface.DEFAULT_BOLD);
+        titleRow.addView(perfHelp);
 
         LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
@@ -1571,33 +1815,7 @@ public class MainActivity extends Activity {
                 "LIVE", 0xff6be38a, touchLabels, indexOf(touchVals, cur.touchPacing));
         listBox.addView(dispCard);
 
-        // Footer link card: Logging & tap-timing moved cleanly to Logs > Extra logging & tools
         final AlertDialog[] dlgRef = new AlertDialog[1];
-        LinearLayout logLinkCard = makeCompatCard(0xff19191c, 0xff26262a);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
-        llp.topMargin = dp(14);
-        LinearLayout linkRow = new LinearLayout(this);
-        linkRow.setOrientation(LinearLayout.HORIZONTAL);
-        linkRow.setGravity(Gravity.CENTER_VERTICAL);
-        linkRow.setMinimumHeight(dp(50));
-        linkRow.setPadding(dp(14), dp(11), dp(14), dp(11));
-        TextView linkLabel = new TextView(this);
-        linkLabel.setText("Logging & tap-timing");
-        linkLabel.setTextSize(13.5f);
-        linkLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        linkLabel.setTextColor(0xfff2f2f7);
-        linkRow.addView(linkLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView linkAction = new TextView(this);
-        linkAction.setText("Manage in Logs ›");
-        linkAction.setTextSize(13);
-        linkAction.setTextColor(LINK);
-        linkRow.addView(linkAction);
-        linkRow.setOnClickListener(v -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-            startActivity(new Intent(this, LogsActivity.class).putExtra(LogsActivity.EXTRA_ITEM, LogsActivity.MANAGE));
-        });
-        logLinkCard.addView(linkRow);
-        listBox.addView(logLinkCard, llp);
 
         Runnable syncUi = () -> {
             spVcpus.setSelection(indexOf(vcpuVals, cur.vcpus));
@@ -2872,8 +3090,23 @@ public class MainActivity extends Activity {
         showSettings();
         showUpdate();
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(22), dp(18), dp(16), dp(8));
+        TextView titleTxt = new TextView(this);
+        titleTxt.setText("Settings");
+        titleTxt.setTextSize(19);
+        titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTxt.setTextColor(0xfff5f5f7);
+        titleRow.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView helpBtn = Ui.link(this, " ? ", Ui.LINK, v -> showSettingsHelpDialog());
+        helpBtn.setTextSize(18);
+        helpBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        titleRow.addView(helpBtn);
+
         AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle("Settings")
+                .setCustomTitle(titleRow)
                 .setView(sc)
                 .setNegativeButton("Close", null)
                 .show();
@@ -2886,6 +3119,23 @@ public class MainActivity extends Activity {
             logsValue = null;
         });
         hubRef[0] = d;
+    }
+
+    private void showSettingsHelpDialog() {
+        String msg = "• Free memory for iOS: Ends cached background apps to give iOS more RAM (uses Shizuku or Wireless debugging).\n\n"
+                + "• Wireless debugging: Pairs this app with Android's ADB for freeing RAM and keeping QEMU running smoothly.\n\n"
+                + "• Keep screen on during setup: Prevents the screen from sleeping while iOS installs.\n\n"
+                + "• iOS 26 GPU compatibility (#92): Protects affected Snapdragon GPUs from kernel freezes (4 guards auto-locked ON).\n\n"
+                + "• Auto-open crash report issue: Opt-in shortcut to open a pre-filled GitHub issue after an app crash (default OFF).\n\n"
+                + "• Logs: Turn logging ON/OFF, manage diagnostic switches, export offline HTML Dossiers, repair damaged logs, or search the Archive.\n\n"
+                + "• Engine test: Benchmarks Native-EL0 CPU speed on your device.\n\n"
+                + "• Updates: Choose your update channel, manage What's New notes, and download verified APKs.\n\n"
+                + "• Set up or add a system: Install or configure iOS 26, iOS 16, or watchOS.";
+        new AlertDialog.Builder(this)
+                .setTitle("Settings guide")
+                .setMessage(msg)
+                .setPositiveButton("Got it", null)
+                .show();
     }
 
     private void showEngineTestDialog() {
@@ -3407,33 +3657,6 @@ public class MainActivity extends Activity {
             advBox.setVisibility(open ? View.VISIBLE : View.GONE);
             advToggle.setText((open ? "▾  " : "▸  ") + advBaseTitle);
         });
-
-        // Single clean link card to centralized Logging Settings & Tools
-        LinearLayout logLinkCard = makeCompatCard(0xff19191c, 0xff26262a);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
-        llp.topMargin = dp(14);
-        LinearLayout linkRow = new LinearLayout(this);
-        linkRow.setOrientation(LinearLayout.HORIZONTAL);
-        linkRow.setGravity(Gravity.CENTER_VERTICAL);
-        linkRow.setMinimumHeight(dp(50));
-        linkRow.setPadding(dp(14), dp(11), dp(14), dp(11));
-        TextView linkLabel = new TextView(this);
-        linkLabel.setText("Logging & diagnostic switches");
-        linkLabel.setTextSize(13.5f);
-        linkLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        linkLabel.setTextColor(0xfff2f2f7);
-        linkRow.addView(linkLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView linkAction = new TextView(this);
-        linkAction.setText("Manage in Logs ›");
-        linkAction.setTextSize(13);
-        linkAction.setTextColor(LINK);
-        linkRow.addView(linkAction);
-        linkRow.setOnClickListener(v -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-            startActivity(new Intent(this, LogsActivity.class).putExtra(LogsActivity.EXTRA_ITEM, LogsActivity.MANAGE));
-        });
-        logLinkCard.addView(linkRow);
-        listBox.addView(logLinkCard, llp);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setScrollbarFadingEnabled(false);

@@ -92,6 +92,52 @@ final class UpdateCheck {
         }
     }
 
+    static boolean showWhatsNewEnabled(Context c) {
+        return prefs(c).getBoolean("show_whats_new", true);
+    }
+
+    static void setShowWhatsNewEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean("show_whats_new", on).commit();
+    }
+
+    /** Reads CI-generated release notes bundled in assets/whats_new.txt, or returns empty string if absent. */
+    static String readBundledWhatsNew(Context c) {
+        if (c == null) {
+            return "";
+        }
+        try (java.io.InputStream in = c.getAssets().open("whats_new.txt")) {
+            byte[] buf = new byte[8192];
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            int n;
+            while ((n = in.read(buf)) != -1 && out.size() < 32768) {
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
+        } catch (java.io.IOException ignored) {
+            return "";
+        }
+    }
+
+    static boolean shouldAutoShowWhatsNew(Context c) {
+        if (c == null || !showWhatsNewEnabled(c)) {
+            return false;
+        }
+        String notes = readBundledWhatsNew(c);
+        if (notes.isEmpty()) {
+            return false;
+        }
+        String curVer = version(c);
+        String seenVer = prefs(c).getString("whats_new_seen_ver", "");
+        return !curVer.equals(seenVer);
+    }
+
+    static void markWhatsNewSeen(Context c) {
+        if (c == null) {
+            return;
+        }
+        prefs(c).edit().putString("whats_new_seen_ver", version(c)).commit();
+    }
+
     static boolean useForkChannel(Context c) {
         SharedPreferences p = prefs(c);
         if (p.contains("fork_channel")) {
