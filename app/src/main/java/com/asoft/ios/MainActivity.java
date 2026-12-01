@@ -471,9 +471,10 @@ public class MainActivity extends Activity {
             }
             if (!downloadFromIntent && !installReadyFromIntent) {
                 ApkUpdater.ReleaseAsset unfinished = ApkUpdater.loadPendingDownload(this);
-                if (unfinished != null) {
+                File maybeFinalized = new File(ShareProvider.dir(this), ApkUpdater.APK_FILE_NAME);
+                if (unfinished != null && !maybeFinalized.isFile()) {
                     promptUnfinishedUpdate(unfinished);
-                } else if (UpdateCheck.shouldAutoShowWhatsNew(this)) {
+                } else if (unfinished == null && UpdateCheck.shouldAutoShowWhatsNew(this)) {
                     box.post(() -> showWhatsNewDialog(false));
                 }
             }
@@ -508,12 +509,16 @@ public class MainActivity extends Activity {
             if (ApkUpdater.isDownloadActive()) {
                 return;
             }
-            ApkUpdater.clearStaleCache(getApplicationContext());
-            ApkUpdater.ReadyUpdate valid = ApkUpdater.verifyReadyUpdateOnDisk(getApplicationContext());
+            // Single-pass verification (also recovers a completed APK if the device crashed during final check)
+            ApkUpdater.ReadyUpdate valid = ApkUpdater.clearStaleCache(getApplicationContext());
             readyUpdate = valid;
+            ApkUpdater.ReleaseAsset stillPending = valid == null ? ApkUpdater.loadPendingDownload(getApplicationContext()) : null;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     showUpdate();
+                    if (stillPending != null) {
+                        promptUnfinishedUpdate(stillPending);
+                    }
                 }
             });
         }, "update-ready-verify").start();
@@ -1018,8 +1023,9 @@ public class MainActivity extends Activity {
         String notes = UpdateCheck.readBundledWhatsNew(this);
         if (notes.isEmpty()) {
             if (manual) {
-                notes = "No bundled release notes found in this local build.\n\n"
-                        + "CI builds automatically generate and verify What's New from git commits.";
+                notes = "What's New in v" + UpdateCheck.version(this) + "\n\n"
+                        + "- No bundled release notes found in this local build.\n"
+                        + "- CI builds automatically generate and verify What's New from real git commits.";
             } else {
                 UpdateCheck.markWhatsNewSeen(this);
                 return;
@@ -1027,43 +1033,132 @@ public class MainActivity extends Activity {
         }
         UpdateCheck.markWhatsNewSeen(this);
 
+        // Parse optional header line ("What's New in ...") and individual bullet items
+        String headerLine = "What's New";
+        java.util.ArrayList<String> items = new java.util.ArrayList<>();
+        for (String raw : notes.split("\r?\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (items.isEmpty() && line.toLowerCase(java.util.Locale.ROOT).startsWith("what's new")) {
+                headerLine = line;
+            } else if (line.startsWith("- ") || line.startsWith("• ") || line.startsWith("* ")) {
+                items.add(line.substring(2).trim());
+            } else {
+                items.add(line);
+            }
+        }
+        if (items.isEmpty()) {
+            items.add(notes);
+        }
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(16), dp(20), dp(12));
+        root.setPadding(dp(20), dp(18), dp(20), dp(16));
 
+        // Hero header row
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView titleTxt = new TextView(this);
         titleTxt.setText("What's New");
-        titleTxt.setTextSize(19);
+        titleTxt.setTextSize(20);
         titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
         titleTxt.setTextColor(0xfff5f5f7);
         head.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
         head.addView(makeCompatBadge("v" + UpdateCheck.version(this), 0xff6be38a, 0x2230d158, 0x5530d158));
         root.addView(head);
 
+        TextView sub = new TextView(this);
+        sub.setText(headerLine.equals("What's New")
+                ? "Verified changes in this build"
+                : headerLine + " · Verified from git commits");
+        sub.setTextSize(12);
+        sub.setTextColor(0xff8e8e93);
+        sub.setPadding(0, dp(4), 0, dp(14));
+        root.addView(sub);
+
+        // Structured dark tonal card with individual bullet rows + subtle staggered fade-in
         LinearLayout card = makeCompatCard(0xff19191c, 0xff26262a);
-        card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        TextView body = new TextView(this);
-        body.setText(notes);
-        body.setTextSize(13);
-        body.setTextColor(0xffe5e5ea);
-        body.setLineSpacing(dp(3), 1f);
-        card.addView(body);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-        clp.topMargin = dp(12);
-        root.addView(card, clp);
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                View div = new View(this);
+                div.setBackgroundColor(LINE);
+                card.addView(div, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f))));
+            }
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.TOP);
+            row.setPadding(dp(14), dp(11), dp(14), dp(11));
+
+            TextView dot = new TextView(this);
+            dot.setText("●");
+            dot.setTextSize(9);
+            dot.setTextColor(0xff0a84ff);
+            dot.setPadding(0, dp(4), dp(10), 0);
+            row.addView(dot, new LinearLayout.LayoutParams(-2, -2));
+
+            TextView txt = new TextView(this);
+            txt.setText(items.get(i));
+            txt.setTextSize(13.5f);
+            txt.setTextColor(0xffe5e5ea);
+            txt.setLineSpacing(dp(3), 1f);
+            row.addView(txt, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            row.setAlpha(0f);
+            row.setTranslationY(dp(6));
+            row.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setStartDelay(Math.min(i * 45L, 270L))
+                    .setDuration(220)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
+            card.addView(row);
+        }
+        root.addView(card);
+
+        // In-sheet dark-styled action footer
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, -2);
+        flp.topMargin = dp(16);
+
+        TextView btnHide = new TextView(this);
+        btnHide.setText("Hide future updates");
+        btnHide.setTextSize(13);
+        btnHide.setTextColor(0xff8e8e93);
+        btnHide.setPadding(dp(4), dp(10), dp(12), dp(10));
+        btnHide.setOnClickListener(v -> {
+            UpdateCheck.setShowWhatsNewEnabled(this, false);
+            safeDismiss(dlgRef[0]);
+            Toast.makeText(this, "What's New hidden for future updates (re-enable anytime under Settings > Updates).", Toast.LENGTH_LONG).show();
+        });
+        footer.addView(btnHide, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView btnOk = new TextView(this);
+        btnOk.setText("Got it");
+        btnOk.setTextSize(13.5f);
+        btnOk.setTypeface(Typeface.DEFAULT_BOLD);
+        btnOk.setTextColor(0xffffffff);
+        btnOk.setPadding(dp(22), dp(10), dp(22), dp(10));
+        android.graphics.drawable.GradientDrawable okBg = new android.graphics.drawable.GradientDrawable();
+        okBg.setColor(0xff0a84ff);
+        okBg.setCornerRadius(dp(11));
+        btnOk.setBackground(okBg);
+        btnOk.setOnClickListener(v -> safeDismiss(dlgRef[0]));
+        footer.addView(btnOk, new LinearLayout.LayoutParams(-2, -2));
+
+        root.addView(footer, flp);
 
         ScrollView sc = new ScrollView(this);
         sc.addView(root);
-        new AlertDialog.Builder(this)
+        dlgRef[0] = new AlertDialog.Builder(this)
                 .setView(sc)
-                .setPositiveButton("Got it", null)
-                .setNeutralButton("Hide future What's New", (d, w) -> {
-                    UpdateCheck.setShowWhatsNewEnabled(this, false);
-                    Toast.makeText(this, "What's New hidden for future updates (re-enable anytime under Settings > Updates).", Toast.LENGTH_LONG).show();
-                })
                 .show();
     }
 
@@ -1298,6 +1393,43 @@ public class MainActivity extends Activity {
                     .setView(root)
                     .setCancelable(false)
                     .show();
+            dialog.setOnDismissListener(d -> stopAnimators());
+        }
+
+        private android.animation.ObjectAnimator progressAnim;
+        private android.animation.ObjectAnimator pulseAnim;
+        private int pulsingIndex = -1;
+
+        private void stopAnimators() {
+            if (progressAnim != null) {
+                progressAnim.cancel();
+                progressAnim = null;
+            }
+            stopPulse();
+        }
+
+        private void stopPulse() {
+            if (pulseAnim != null) {
+                pulseAnim.cancel();
+                pulseAnim = null;
+            }
+            if (pulsingIndex >= 0 && pulsingIndex < stepIcons.length) {
+                stepIcons[pulsingIndex].setAlpha(1f);
+            }
+            pulsingIndex = -1;
+        }
+
+        private void startPulse(int idx) {
+            if (pulsingIndex == idx && pulseAnim != null && pulseAnim.isRunning()) {
+                return;
+            }
+            stopPulse();
+            pulsingIndex = idx;
+            pulseAnim = android.animation.ObjectAnimator.ofFloat(stepIcons[idx], "alpha", 1f, 0.35f);
+            pulseAnim.setDuration(650);
+            pulseAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            pulseAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            pulseAnim.start();
         }
 
         void animateProgress(int targetPermille) {
@@ -1305,27 +1437,42 @@ public class MainActivity extends Activity {
             if (clamped == currentProgress) {
                 return;
             }
-            android.animation.ObjectAnimator anim = android.animation.ObjectAnimator.ofInt(
-                    bar, "progress", currentProgress, clamped);
-            anim.setDuration(180);
-            anim.setInterpolator(new android.view.animation.DecelerateInterpolator());
-            anim.start();
+            int from = bar.getProgress();
+            if (progressAnim != null) {
+                progressAnim.cancel();
+            }
+            progressAnim = android.animation.ObjectAnimator.ofInt(bar, "progress", from, clamped);
+            progressAnim.setDuration(220);
+            progressAnim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            progressAnim.start();
             currentProgress = clamped;
         }
 
         private void popIcon(TextView icon) {
-            icon.setScaleX(0.6f);
-            icon.setScaleY(0.6f);
+            icon.setScaleX(0.45f);
+            icon.setScaleY(0.45f);
             icon.setAlpha(0.2f);
-            icon.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200).start();
+            icon.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(260)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(2.2f))
+                    .start();
         }
 
         void setStage(int stage, String detail) {
             if (detail != null && !detail.isEmpty()) {
                 tvStatus.setText(detail);
             }
+            if (stage >= 4) {
+                stopPulse();
+            }
             for (int i = 0; i < 4; i++) {
                 if (i < stage) {
+                    if (pulsingIndex == i) {
+                        stopPulse();
+                    }
                     if (!"✓".equals(stepIcons[i].getText().toString())) {
                         stepIcons[i].setText("✓");
                         stepIcons[i].setTextColor(0xff30d158);
@@ -1336,6 +1483,7 @@ public class MainActivity extends Activity {
                     stepIcons[i].setText("●");
                     stepIcons[i].setTextColor(0xff0a84ff);
                     stepLabels[i].setTextColor(0xfff5f5f7);
+                    startPulse(i);
                 }
             }
             if (stage == ApkUpdater.STAGE_READY) {
@@ -1349,8 +1497,14 @@ public class MainActivity extends Activity {
             setStage(ApkUpdater.STAGE_READY, res.allGreen() ? "Verified & ready to install" : "Verification check");
             tvSummary.setText(res.summaryLines(tag));
             tvSummary.setAlpha(0f);
+            tvSummary.setTranslationY(dp(8));
             tvSummary.setVisibility(View.VISIBLE);
-            tvSummary.animate().alpha(1f).setDuration(220).start();
+            tvSummary.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(250)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
             btnSecondary.setText("Later");
             btnSecondary.setOnClickListener(v -> {
                 safeDismiss(dialog);
@@ -1359,10 +1513,28 @@ public class MainActivity extends Activity {
             if (res.error == null) {
                 btnPrimary.setText(res.signatureMatch ? "Install update" : "Open installer anyway");
                 btnPrimary.setAlpha(0f);
+                btnPrimary.setScaleX(0.94f);
+                btnPrimary.setScaleY(0.94f);
                 btnPrimary.setVisibility(View.VISIBLE);
-                btnPrimary.animate().alpha(1f).setDuration(220).start();
+                btnPrimary.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(240)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                        .start();
                 btnPrimary.setOnClickListener(v -> {
-                    safeDismiss(dialog);
+                    // Keep the Update window open while launching Android's package installer
+                    btnPrimary.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80)
+                            .withEndAction(() -> btnPrimary.animate().scaleX(1f).scaleY(1f).setDuration(120).start())
+                            .start();
+                    boolean canInstall = getPackageManager().canRequestPackageInstalls();
+                    tvStatus.setText(canInstall
+                            ? "Opening Android installer…"
+                            : "Grant \"Install unknown apps\", then return here");
+                    tvStatus.setTextColor(0xff8cc4ff);
+                    btnPrimary.setText("Re-open installer");
+                    btnSecondary.setText("Close");
                     if (onInstall != null) onInstall.run();
                 });
             }
