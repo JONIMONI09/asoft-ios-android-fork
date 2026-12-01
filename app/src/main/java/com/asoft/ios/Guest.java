@@ -1667,6 +1667,7 @@ final class Guest {
         AppExit.end(appContext, AppExit.GUEST);
         AppLog.disarmRebootWatch(appContext);
         AppLog.stopPeriodicFlush();
+        CompatConfig.setCompatRunActive(false);
         MemoryCleaner.stop();
         CrashReport.Run r = run;
         if (endingByApp == p || r == null || r.pid != p || appContext == null) {
@@ -2585,6 +2586,17 @@ final class Guest {
             }
             if (ios26Compat) {
                 AppLog.note(c, CompatConfig.describe(compatCfg, icdShimmed));
+                if (!compatCfg.devUnlockGuards && !ov.isEmpty()) {
+                    for (String k : new String[] {
+                            "env.ASOFT_SHIM_MULTI_VMA_BOUNCE", "env.ASOFT_SHIM_CACHE_SYNC",
+                            "env.ASOFT_SHIM_FEATURE_GUARD", "env.ASOFT_SHIM_SUBMIT_THROTTLE",
+                            "env.VK_DRIVER_FILES", "env.LD_PRELOAD"
+                    }) {
+                        if (ov.containsKey(k)) {
+                            AppLog.note(c, "gpu: WARNING debug ios26.txt overrides " + k + " while Developer Mode is OFF");
+                        }
+                    }
+                }
             }
         }
         if (sys) {

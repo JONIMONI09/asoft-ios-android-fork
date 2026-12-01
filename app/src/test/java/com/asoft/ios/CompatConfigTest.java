@@ -259,4 +259,54 @@ public class CompatConfigTest {
         CompatConfig.enforceRequired(noLogs, true);
         assertFalse(noLogs.keepCrashLogs);
     }
+
+    @Test
+    public void exitDevModeRestoresAllOptionsAndLocksRequiredGuards() {
+        CompatConfig.Config affected = CompatConfig.Config.exitDevMode(true);
+        assertFalse(affected.devUnlockGuards);
+        assertFalse(affected.vanillaFallback);
+        assertFalse(affected.kgslTrace);
+        assertFalse(affected.syncLogging);
+        assertFalse(affected.lazySurfacesOff);
+        assertFalse(affected.allHostBounce);
+        assertFalse(affected.importThreadAlways);
+        assertFalse(affected.tuDebugSafe);
+        assertFalse(affected.verboseEngineLogs);
+        assertFalse(affected.disableAllLogging);
+        assertTrue(affected.keepCrashLogs);
+        // All 4 Issue #92 guards strictly enforced ON
+        assertTrue(affected.multiVmaBounce);
+        assertTrue(affected.kgslCacheSync);
+        assertTrue(affected.featureGuard);
+        assertTrue(affected.submitThrottle);
+
+        CompatConfig.Config unaffected = CompatConfig.Config.exitDevMode(false);
+        assertFalse(unaffected.devUnlockGuards);
+        assertFalse(unaffected.vanillaFallback);
+        assertFalse(unaffected.multiVmaBounce);
+        assertFalse(unaffected.kgslCacheSync);
+        assertFalse(unaffected.featureGuard);
+        assertFalse(unaffected.submitThrottle);
+        assertFalse(unaffected.kgslTrace);
+        assertFalse(unaffected.syncLogging);
+        assertFalse(unaffected.lazySurfacesOff);
+        assertFalse(unaffected.allHostBounce);
+        assertFalse(unaffected.importThreadAlways);
+        assertFalse(unaffected.tuDebugSafe);
+        assertFalse(unaffected.verboseEngineLogs);
+        assertFalse(unaffected.disableAllLogging);
+        assertTrue(unaffected.keepCrashLogs);
+    }
+
+    @Test
+    public void enforceRequiredHandlesNullConfigSafely() {
+        CompatConfig.Config safe = CompatConfig.enforceRequired(null, true);
+        assertFalse(safe.devUnlockGuards);
+        assertFalse(safe.vanillaFallback);
+        assertTrue(safe.multiVmaBounce);
+        assertTrue(safe.kgslCacheSync);
+        assertTrue(safe.featureGuard);
+        assertTrue(safe.submitThrottle);
+        assertTrue(safe.keepCrashLogs);
+    }
 }

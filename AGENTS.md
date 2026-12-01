@@ -19,6 +19,7 @@
 
 ## 3. Stability & Safety Rules
 - **Issue #92 (`kgsl_shim.c`):** Do NOT modify `app/src/main/cpp/kgsl_shim.c` during ongoing hardware A/B isolation testing unless explicitly requested.
+- **CompatConfig Guard Enforcement:** Always route Developer Mode exit, reset, and `Auto for GPU` through `CompatConfig.exitDevMode()` and `CompatConfig.isAffectedKgslGpu()` (`GpuCheck.forStart()` + `!r.system`), ensuring all 4 required Issue #92 guards lock ON whenever `devUnlockGuards == false` on affected Snapdragon GPUs (covered by `CompatConfigTest`).
 - **Main Thread / Performance:** Never perform synchronous flash I/O or acquire heavy global locks (`synchronized (Guest.class)`) on the Android UI thread (`ScreenActivity.doFrame()`, touch handlers).
 - **Single Source of Truth for Logs (`LogCatalog.java`):** Register every new static log file ONLY in `LogCatalog.java` (never duplicate hardcoded log lists in `RunLogs`, `LiveTerminalDialog`, `AppLog`, or `LogHtmlExporter`). `LogCatalogConsistencyTest` enforces 0 duplicates and 100% coverage.
 - **Logging Self-Healing:** Any log reader must use `RunLogs.sanitizeAndRecover()` to handle F2FS zero-filled (`0x00`) extents after hard reboots, and never allow raw log text to be injected as unescaped HTML.
