@@ -168,6 +168,19 @@ final class UpdateCheck {
         ed.commit();
     }
 
+    /** Updates the cached/displayed latest tag when ApkUpdater fetches a newer release directly. */
+    static void noteLatestTag(Context c, String tag) {
+        if (c == null || tag == null || tag.isEmpty()) {
+            return;
+        }
+        Notice cur = latest != null ? latest : loadCachedNotice(c);
+        if (cur == null || newer(tag, cur.tag)) {
+            Notice updated = new Notice(tag, cur != null && tag.equals(cur.tag) ? cur.text : null, NORMAL);
+            latest = updated;
+            saveCachedNotice(c, updated);
+        }
+    }
+
     private static Notice loadCachedNotice(Context c) {
         SharedPreferences p = prefs(c);
         String tag = p.getString("cached_tag", null);
