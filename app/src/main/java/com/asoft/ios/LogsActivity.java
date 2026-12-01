@@ -558,11 +558,17 @@ public class LogsActivity extends Activity {
     private void showArchiveDialog(List<RunLogs.Item> archivedLogs, List<CrashReport.Record> recs) {
         final java.text.SimpleDateFormat dateFmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US);
         final class ArchEntry {
-            final String title, sub, dateKey, searchBlob, openTarget, sizeLabel;
+            final String title, shortTitle, groupHeader, category, sub, dateKey, searchBlob, openTarget, sizeLabel;
+            final int dotColor;
             final long sortTime;
 
-            ArchEntry(String title, String sub, String dateKey, String searchBlob, String openTarget, String sizeLabel, long sortTime) {
+            ArchEntry(String title, String shortTitle, String groupHeader, String category, int dotColor,
+                      String sub, String dateKey, String searchBlob, String openTarget, String sizeLabel, long sortTime) {
                 this.title = title;
+                this.shortTitle = shortTitle;
+                this.groupHeader = groupHeader;
+                this.category = category;
+                this.dotColor = dotColor;
                 this.sub = sub;
                 this.dateKey = dateKey;
                 this.searchBlob = searchBlob.toLowerCase(java.util.Locale.ROOT);
@@ -575,9 +581,25 @@ public class LogsActivity extends Activity {
         for (RunLogs.Item it : archivedLogs) {
             long mod = it.file.lastModified();
             String dStr = mod > 0 ? dateFmt.format(new java.util.Date(mod)) : "";
+            boolean isReboot = it.key.startsWith("reboot:");
+            String cat = isReboot ? "reboots" : "previous";
+            String shortTitle = it.title;
+            String groupHdr = isReboot ? "REBOOT ARCHIVES" : "PREVIOUS RUNS";
+            if (isReboot) {
+                int colon = it.title.indexOf(": ");
+                if (colon > 0 && colon + 2 < it.title.length()) {
+                    String prefix = it.title.substring(0, colon).trim(); // e.g. "Reboot 20261201-141117"
+                    shortTitle = it.title.substring(colon + 2).trim();
+                    groupHdr = prefix.toUpperCase(java.util.Locale.ROOT) + (dStr.isEmpty() ? "" : " · " + dStr);
+                }
+            }
             all.add(new ArchEntry(
                     it.title,
-                    (dStr.isEmpty() ? "" : dStr + " · ") + it.meta,
+                    shortTitle,
+                    groupHdr,
+                    cat,
+                    isReboot ? 0xffff9f0a : 0xff0a84ff,
+                    it.meta,
                     dStr,
                     it.title + " " + it.meta + " " + dStr + " " + it.key,
                     RUN + it.key,
@@ -589,100 +611,347 @@ public class LogsActivity extends Activity {
             String cause = CrashText.shortCause(r.cause);
             all.add(new ArchEntry(
                     "Crash: " + r.summary(),
+                    r.summary(),
+                    "CRASH RECORDS",
+                    "crashes",
+                    0xffff5a50,
                     when + (cause.isEmpty() ? "" : " · " + cause),
                     r.time != null ? r.time : when,
-                    r.summary() + " " + cause + " " + r.time + " " + when,
+                    r.summary() + " " + cause + " " + r.time + " " + when + " crash",
                     RECORD + r.id,
                     "record",
                     r.file != null ? r.file.lastModified() : 0L));
         }
         all.sort((a, b) -> Long.compare(b.sortTime, a.sortTime));
 
+        // Custom header row with count badge & '?' help
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(20), dp(18), dp(18), dp(8));
+        TextView titleTxt = new TextView(this);
+        titleTxt.setText("Log Archive");
+        titleTxt.setTextSize(18.5f);
+        titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTxt.setTextColor(TEXT);
+        titleRow.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView countBadge = new TextView(this);
+        countBadge.setText(all.size() + (all.size() == 1 ? " item" : " items"));
+        countBadge.setTextSize(11.5f);
+        countBadge.setTypeface(MEDIUM);
+        countBadge.setTextColor(0xff8cc4ff);
+        countBadge.setPadding(dp(9), dp(4), dp(9), dp(4));
+        GradientDrawable cbg = new GradientDrawable();
+        cbg.setColor(0x220a84ff);
+        cbg.setCornerRadius(dp(10));
+        cbg.setStroke(Math.max(1, dp(0.75f)), 0x550a84ff);
+        countBadge.setBackground(cbg);
+        titleRow.addView(countBadge);
+
+        TextView helpBtn = new TextView(this);
+        helpBtn.setText("?");
+        helpBtn.setTextSize(14);
+        helpBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        helpBtn.setTextColor(0xffd1d1d6);
+        helpBtn.setGravity(Gravity.CENTER);
+        GradientDrawable hbg = new GradientDrawable();
+        hbg.setColor(0xff26262a);
+        hbg.setCornerRadius(dp(14));
+        helpBtn.setBackground(hbg);
+        helpBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Log Archive Guide")
+                .setMessage("• Reboot Archives: Logs automatically preserved after a hard device freeze/reboot (F2FS-synced).\n\n"
+                        + "• Crash Records: Recorded app crashes, unexpected reboots, and setup failures.\n\n"
+                        + "• Filter: Use the category pills, keyword search, or date field (e.g. Today) to jump straight to any run.")
+                .setPositiveButton("Got it", null)
+                .show());
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        hlp.leftMargin = dp(8);
+        titleRow.addView(helpBtn, hlp);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(10), dp(16), dp(8));
+        root.setPadding(dp(18), dp(6), dp(18), dp(10));
 
+        // Dark tonal search & date filter card
+        LinearLayout filterCard = new LinearLayout(this);
+        filterCard.setOrientation(LinearLayout.VERTICAL);
+        filterCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        GradientDrawable fbg = new GradientDrawable();
+        fbg.setColor(0xff19191c);
+        fbg.setCornerRadius(dp(16));
+        fbg.setStroke(Math.max(1, dp(0.75f)), LINE);
+        filterCard.setBackground(fbg);
+
+        GradientDrawable inputBg1 = new GradientDrawable();
+        inputBg1.setColor(0xff111114);
+        inputBg1.setCornerRadius(dp(11));
+        inputBg1.setStroke(Math.max(1, dp(0.75f)), 0xff2c2c34);
         android.widget.EditText etQuery = new android.widget.EditText(this);
-        etQuery.setHint("Search keyword (e.g. panic, reboot, serial)");
+        etQuery.setHint("Search keyword (panic, serial, kgsl…)");
+        etQuery.setHintTextColor(0xff787880);
+        etQuery.setTextColor(TEXT);
         etQuery.setSingleLine(true);
         etQuery.setTextSize(13.5f);
-        root.addView(etQuery);
+        etQuery.setBackground(inputBg1);
+        etQuery.setPadding(dp(12), dp(9), dp(12), dp(9));
+        filterCard.addView(etQuery, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout dateRow = new LinearLayout(this);
         dateRow.setOrientation(LinearLayout.HORIZONTAL);
         dateRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams drlp = new LinearLayout.LayoutParams(-1, -2);
+        drlp.topMargin = dp(8);
+
+        GradientDrawable inputBg2 = new GradientDrawable();
+        inputBg2.setColor(0xff111114);
+        inputBg2.setCornerRadius(dp(11));
+        inputBg2.setStroke(Math.max(1, dp(0.75f)), 0xff2c2c34);
         android.widget.EditText etDate = new android.widget.EditText(this);
-        etDate.setHint("Date (yyyy-MM-dd or yyyyMMdd)");
+        etDate.setHint("Date (yyyy-MM-dd)");
+        etDate.setHintTextColor(0xff787880);
+        etDate.setTextColor(TEXT);
         etDate.setSingleLine(true);
-        etDate.setTextSize(13.5f);
+        etDate.setTextSize(13);
+        etDate.setBackground(inputBg2);
+        etDate.setPadding(dp(12), dp(8), dp(12), dp(8));
         dateRow.addView(etDate, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        android.widget.Button btnToday = new android.widget.Button(this);
+        TextView btnToday = new TextView(this);
         btnToday.setText("Today");
-        btnToday.setAllCaps(false);
-        btnToday.setTextSize(12);
-        btnToday.setOnClickListener(v -> {
-            String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
-            etDate.setText(today);
-            etDate.setSelection(today.length());
-        });
-        dateRow.addView(btnToday);
+        btnToday.setTextSize(12.5f);
+        btnToday.setTypeface(MEDIUM);
+        btnToday.setTextColor(0xff8cc4ff);
+        btnToday.setPadding(dp(12), dp(8), dp(12), dp(8));
+        GradientDrawable tbg = new GradientDrawable();
+        tbg.setColor(0xff162436);
+        tbg.setCornerRadius(dp(10));
+        tbg.setStroke(Math.max(1, dp(0.75f)), 0xff2c5282);
+        btnToday.setBackground(tbg);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
+        tlp.leftMargin = dp(6);
+        dateRow.addView(btnToday, tlp);
 
-        android.widget.Button btnClear = new android.widget.Button(this);
+        TextView btnClear = new TextView(this);
         btnClear.setText("Clear");
-        btnClear.setAllCaps(false);
-        btnClear.setTextSize(12);
-        btnClear.setOnClickListener(v -> {
-            etQuery.setText("");
-            etDate.setText("");
-        });
-        dateRow.addView(btnClear);
-        root.addView(dateRow);
+        btnClear.setTextSize(12.5f);
+        btnClear.setTypeface(MEDIUM);
+        btnClear.setTextColor(0xffc7c7cc);
+        btnClear.setPadding(dp(12), dp(8), dp(12), dp(8));
+        GradientDrawable clrBg = new GradientDrawable();
+        clrBg.setColor(0xff232329);
+        clrBg.setCornerRadius(dp(10));
+        clrBg.setStroke(Math.max(1, dp(0.75f)), 0xff363640);
+        btnClear.setBackground(clrBg);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.leftMargin = dp(6);
+        dateRow.addView(btnClear, clp);
+        filterCard.addView(dateRow, drlp);
 
-        TextView countTxt = new TextView(this);
-        countTxt.setTextSize(12);
-        countTxt.setTextColor(DIM);
-        countTxt.setPadding(dp(2), dp(6), 0, dp(6));
-        root.addView(countTxt);
+        // Quick Category Filter Pills (All · Reboots · Crashes · Previous)
+        final String[] catKeys = {"all", "reboots", "crashes", "previous"};
+        final String[] catLabels = {"All", "Reboots", "Crashes", "Previous"};
+        final String[] activeCat = {"all"};
+        final TextView[] catBtns = new TextView[catKeys.length];
+        LinearLayout pillRow = new LinearLayout(this);
+        pillRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams prlp = new LinearLayout.LayoutParams(-1, -2);
+        prlp.topMargin = dp(10);
+        for (int i = 0; i < catKeys.length; i++) {
+            TextView pill = new TextView(this);
+            pill.setText(catLabels[i]);
+            pill.setTextSize(12);
+            pill.setTypeface(MEDIUM);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(dp(8), dp(6), dp(8), dp(6));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > 0) plp.leftMargin = dp(6);
+            pillRow.addView(pill, plp);
+            catBtns[i] = pill;
+        }
+        filterCard.addView(pillRow, prlp);
+        root.addView(filterCard);
 
         ScrollView sc = new ScrollView(this);
         LinearLayout listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
+        listContainer.setPadding(0, dp(8), 0, dp(4));
         sc.addView(listContainer);
-        root.addView(sc, new LinearLayout.LayoutParams(-1, dp(320)));
+        LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(-1, dp(310));
+        sclp.topMargin = dp(4);
+        root.addView(sc, sclp);
 
         final AlertDialog[] dlgRef = new AlertDialog[1];
+        Runnable stylePills = () -> {
+            for (int i = 0; i < catKeys.length; i++) {
+                boolean sel = activeCat[0].equals(catKeys[i]);
+                catBtns[i].setTextColor(sel ? 0xffffffff : 0xffa1a1aa);
+                GradientDrawable pbg = new GradientDrawable();
+                pbg.setColor(sel ? 0xff0a84ff : 0xff222227);
+                pbg.setCornerRadius(dp(9));
+                catBtns[i].setBackground(pbg);
+            }
+        };
+
         Runnable render = () -> {
+            stylePills.run();
             listContainer.removeAllViews();
             String q = etQuery.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
             String dFilter = etDate.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
             String dCompact = dFilter.replace("-", "");
+
+            // Group matching entries by section header (e.g. REBOOT 20261201-141117 · 2026-12-01 14:11)
+            LinkedHashMap<String, List<ArchEntry>> grouped = new LinkedHashMap<>();
             int shown = 0;
             for (ArchEntry e : all) {
+                if (!"all".equals(activeCat[0]) && !activeCat[0].equals(e.category)) {
+                    continue;
+                }
                 if (!q.isEmpty() && !e.searchBlob.contains(q)) {
                     continue;
                 }
                 if (!dFilter.isEmpty()) {
                     String dk = e.dateKey.toLowerCase(java.util.Locale.ROOT);
                     String dkCompact = dk.replace("-", "");
-                    if (!dk.contains(dFilter) && !dkCompact.contains(dCompact) && !e.searchBlob.contains(dFilter) && !e.searchBlob.contains(dCompact)) {
+                    if (!dk.contains(dFilter) && !dkCompact.contains(dCompact)
+                            && !e.searchBlob.contains(dFilter) && !e.searchBlob.contains(dCompact)) {
                         continue;
                     }
                 }
                 shown++;
-                row(listContainer, e.title, e.sub, e.sizeLabel, v -> {
-                    if (dlgRef[0] != null) {
-                        dlgRef[0].dismiss();
-                    }
-                    open(e.openTarget);
-                });
+                List<ArchEntry> bucket = grouped.get(e.groupHeader);
+                if (bucket == null) {
+                    bucket = new ArrayList<>();
+                    grouped.put(e.groupHeader, bucket);
+                }
+                bucket.add(e);
             }
-            countTxt.setText("Showing " + shown + " of " + all.size() + " archived item(s)");
+
+            countBadge.setText(shown + " / " + all.size());
             if (shown == 0) {
-                TextView empty = text(listContainer, "No archived logs match your filter.", 13.5f, DIM);
-                empty.setPadding(dp(8), dp(14), dp(8), dp(14));
+                LinearLayout emptyCard = new LinearLayout(this);
+                emptyCard.setOrientation(LinearLayout.VERTICAL);
+                emptyCard.setGravity(Gravity.CENTER);
+                emptyCard.setPadding(dp(18), dp(22), dp(18), dp(22));
+                GradientDrawable ebg = new GradientDrawable();
+                ebg.setColor(0xff19191c);
+                ebg.setCornerRadius(dp(16));
+                ebg.setStroke(Math.max(1, dp(0.75f)), LINE);
+                emptyCard.setBackground(ebg);
+                TextView emptyTxt = text(emptyCard, "No archived logs match your filter.", 13.5f, DIM);
+                emptyTxt.setGravity(Gravity.CENTER);
+                TextView resetLink = text(emptyCard, "Reset filters", 13.5f, LINK);
+                resetLink.setTypeface(MEDIUM);
+                resetLink.setPadding(dp(10), dp(10), dp(10), dp(2));
+                resetLink.setOnClickListener(v -> {
+                    activeCat[0] = "all";
+                    etQuery.setText("");
+                    etDate.setText("");
+                });
+                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(-1, -2);
+                elp.topMargin = dp(8);
+                listContainer.addView(emptyCard, elp);
+                return;
+            }
+
+            boolean firstSection = true;
+            for (Map.Entry<String, List<ArchEntry>> ge : grouped.entrySet()) {
+                TextView sec = new TextView(this);
+                sec.setText(ge.getKey());
+                sec.setTextSize(11.5f);
+                sec.setTypeface(MEDIUM);
+                sec.setTextColor(0xff8e8e93);
+                sec.setPadding(dp(6), dp(firstSection ? 4 : 14), dp(6), dp(6));
+                firstSection = false;
+                listContainer.addView(sec);
+
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                GradientDrawable cardBg = new GradientDrawable();
+                cardBg.setColor(0xff19191c);
+                cardBg.setCornerRadius(dp(16));
+                cardBg.setStroke(Math.max(1, dp(0.75f)), LINE);
+                card.setBackground(cardBg);
+                card.setClipToOutline(true);
+
+                List<ArchEntry> entries = ge.getValue();
+                for (int i = 0; i < entries.size(); i++) {
+                    ArchEntry e = entries.get(i);
+                    if (i > 0) {
+                        View div = new View(this);
+                        div.setBackgroundColor(LINE);
+                        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
+                        dlp.leftMargin = dp(14);
+                        dlp.rightMargin = dp(14);
+                        card.addView(div, dlp);
+                    }
+                    LinearLayout r = new LinearLayout(this);
+                    r.setOrientation(LinearLayout.HORIZONTAL);
+                    r.setGravity(Gravity.CENTER_VERTICAL);
+                    r.setMinimumHeight(dp(50));
+                    r.setPadding(dp(14), dp(10), dp(12), dp(10));
+                    android.util.TypedValue tv = new android.util.TypedValue();
+                    getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true);
+                    r.setBackgroundResource(tv.resourceId);
+
+                    View dot = new View(this);
+                    GradientDrawable dbg = new GradientDrawable();
+                    dbg.setShape(GradientDrawable.OVAL);
+                    dbg.setColor(e.dotColor);
+                    dot.setBackground(dbg);
+                    LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+                    dotLp.rightMargin = dp(10);
+                    r.addView(dot, dotLp);
+
+                    LinearLayout col = new LinearLayout(this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    col.setPadding(0, 0, dp(8), 0);
+                    TextView t = text(col, e.shortTitle, 14f, TEXT);
+                    t.setTypeface(MEDIUM);
+                    if (e.sub != null && !e.sub.isEmpty()) {
+                        TextView s = text(col, e.sub, 11.5f, DIM);
+                        s.setMaxLines(1);
+                        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        s.setPadding(0, dp(2), 0, 0);
+                    }
+                    r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                    TextView sz = text(r, e.sizeLabel, 12f, 0xffa1a1aa);
+                    sz.setPadding(dp(6), 0, dp(4), 0);
+                    TextView chev = text(r, "›", 17f, FAINT);
+                    chev.setPadding(dp(4), 0, 0, dp(1));
+
+                    r.setOnClickListener(v -> {
+                        if (dlgRef[0] != null) {
+                            dlgRef[0].dismiss();
+                        }
+                        open(e.openTarget);
+                    });
+                    card.addView(r);
+                }
+                listContainer.addView(card, new LinearLayout.LayoutParams(-1, -2));
             }
         };
+
+        for (int i = 0; i < catKeys.length; i++) {
+            final String ck = catKeys[i];
+            catBtns[i].setOnClickListener(v -> {
+                activeCat[0] = ck;
+                render.run();
+            });
+        }
+        btnToday.setOnClickListener(v -> {
+            String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+            etDate.setText(today);
+            etDate.setSelection(today.length());
+        });
+        btnClear.setOnClickListener(v -> {
+            activeCat[0] = "all";
+            etQuery.setText("");
+            etDate.setText("");
+            render.run();
+        });
 
         android.text.TextWatcher tw = new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -694,7 +963,7 @@ public class LogsActivity extends Activity {
         render.run();
 
         dlgRef[0] = new AlertDialog.Builder(this)
-                .setTitle("Log Archive")
+                .setCustomTitle(titleRow)
                 .setView(root)
                 .setNegativeButton("Close", null)
                 .show();
