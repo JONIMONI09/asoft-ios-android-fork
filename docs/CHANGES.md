@@ -252,6 +252,10 @@
 35. **Unexpected Device Reboot / Kernel Freeze Crash Record & Home Notice (`AppExit.java`, `AppLog.java`, `AsoftApp.java`, `CrashText.java`, `CrashTextTest.java`):**
     - Fixed the root cause where a sudden device freeze/hard reboot while iOS was running produced **no** crash record and **no** home-screen notice (`AppExit.check()` previously logged `"no record"` whenever `restarted && forMarker == null`).
     - Added `CrashText.EXIT_DEVICE_REBOOT (-3)`, returned `AppLog.RebootArchive` metadata from `AppLog.archiveRebootLogsIfDirty()`, added `AppLog.fsyncDir()` to `AppExit.save()`, and wrote a full unseen `CrashReport` record (`recordDeviceReboot()`) with diagnosed cause (GPU/KGSL freeze, Stock 0.1.7 / Dev Mode, last fatal QEMU stderr line, and preserved `reboot-*` archive folder) plus attached surviving logs so `RecordNotice` immediately alerts the user on next app launch.
+36. **Dark-Card Grouped `Log Archive` UI Redesign (`LogsActivity.java`):**
+    - Upgraded `showArchiveDialog()` to match ASoftware's dark tonal card style (`#19191c` cards, `#26262a` hairlines, rounded dark search/date inputs, sleek `Today` / `Clear` pills, live item count badge, and `?` Archive Guide).
+    - Added quick category filter pills (`All` · `Reboots` · `Crashes` · `Previous`) and grouped reboot bundles (`REBOOT YYYYMMDD-HHMMSS`) & crash records into clean tonal cards with colored status dots and short filenames.
+
 
 
 
