@@ -306,6 +306,9 @@ final class CrashReport {
      * stderr through (tens of MB) and may hash the engine once. Guest calls it with its lock held.
      */
     static void captureAsync(Context c, Run r, int rawStatus) {
+        if (c == null || CompatConfig.liveDisableAllLogging) {
+            return;
+        }
         Context app = c.getApplicationContext();
         long endedMs = System.currentTimeMillis();
         Thread t = new Thread(() -> {

@@ -2458,7 +2458,11 @@ public class MainActivity extends Activity {
         }
         int records = CrashReport.files(this).size();
         if (logsValue != null) {
-            logsValue.setText(records == 0 ? "" : records == 1 ? "1 record" : records + " records");
+            if (CompatConfig.isAllLoggingDisabled(this)) {
+                logsValue.setText("Off");
+            } else {
+                logsValue.setText(records == 0 ? "" : records == 1 ? "1 record" : records + " records");
+            }
         }
         boolean shizukuOk = ShizukuBridge.granted();
         if (shizukuOk && WadbPairService.running()) {

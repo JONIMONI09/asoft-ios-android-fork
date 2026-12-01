@@ -2453,15 +2453,17 @@ final class Guest {
                 "-device", "qemu-xhci,id=xhci,conditional-intr-mapping=on,nonremovable=2"));
         PerfConfig perfCfg = PerfConfig.load(c);
         boolean disableAllLogs = sb == null && CompatConfig.load(c).disableAllLogging;
-        if (!disableAllLogs) {
+        if (!disableAllLogs && !perfCfg.disableQemuLog) {
             cmd.add("-d");
             cmd.add("guest_errors,unimp");
             cmd.add("-D");
             cmd.add(new File(run, "qemu.log").getPath());
         } else {
             new File(run, "qemu.log").delete();
-            new File(run, "serial.txt").delete();
-            new File(run, CompatConfig.TRACE_FILE).delete();
+            if (disableAllLogs) {
+                new File(run, "serial.txt").delete();
+                new File(run, CompatConfig.TRACE_FILE).delete();
+            }
         }
         // iOS 26 without a USB keyboard, so that iOS shows its own (kbd26); a save made with one loads with it
         boolean kbd = watch || sb != null || resumed && !savedNoKbdFile(c, loadTag).isFile();
@@ -2602,8 +2604,10 @@ final class Guest {
         if (sys) {
             AppLog.note(c, "gpu: the phone's own Vulkan driver (experimental), compatibility mode");
         }
-        try (PrintWriter w = new PrintWriter(new FileWriter(new File(run, "cmdline.txt")))) {
-            w.println(String.join(" ", cmd));
+        if (!disableAllLogs) {
+            try (PrintWriter w = new PrintWriter(new FileWriter(new File(run, "cmdline.txt")))) {
+                w.println(String.join(" ", cmd));
+            }
         }
         List<String> envp = new ArrayList<>();
         for (Map.Entry<String, String> e : env.entrySet()) {
@@ -2614,13 +2618,14 @@ final class Guest {
         } else {
             new File(run, "console.sock").delete();
         }
-        if (compatCfg.keepCrashLogs && !compatCfg.disableAllLogging) {
+        if (compatCfg.keepCrashLogs && !disableAllLogs) {
             AppLog.armRebootWatch(c, CompatConfig.describe(compatCfg, icdShimmed));
         }
         endingByApp = -1;
         noticedPid = -1;
+        String stderrPath = disableAllLogs ? "/dev/null" : new File(run, "qemu-stderr.txt").getPath();
         pid = Render.spawn(cmd.toArray(new String[0]), envp.toArray(new String[0]),
-                new File(run, "qemu-stderr.txt").getPath(), c.getFilesDir().getPath());
+                stderrPath, c.getFilesDir().getPath());
         if (pid < 0) {
             throw new IOException("cannot start QEMU");
         }

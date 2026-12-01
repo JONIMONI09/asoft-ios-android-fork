@@ -34,6 +34,19 @@ final class CrashHandler {
         final Context app = context.getApplicationContext();
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            try {
+                Thread mainThread = null;
+                try {
+                    mainThread = android.os.Looper.getMainLooper().getThread();
+                } catch (Throwable ignored) {
+                }
+                if (AppExit.shouldIsolateOemHookCrash(thread, throwable, mainThread)) {
+                    AppLog.note(app, "survived OEM Game Space hook crash on background thread "
+                            + (thread == null ? "?" : thread.getName()) + ": " + throwable);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
             if (handling) {
                 if (previous != null) {
                     previous.uncaughtException(thread, throwable);
@@ -41,6 +54,22 @@ final class CrashHandler {
                 return;
             }
             handling = true;
+            if (CompatConfig.liveDisableAllLogging) {
+                if (previous != null) {
+                    previous.uncaughtException(thread, throwable);
+                } else {
+                    Process.killProcess(Process.myPid());
+                    System.exit(10);
+                }
+                return;
+            }
+            // Write the full upstream CrashReport record first so RecordNotice ("The app crashed")
+            // and Settings > Logs always capture the crash identically to upstream.
+            try {
+                AppExit.recordUncaughtCrash(app, thread, throwable);
+            } catch (Throwable ignored) {
+                // never block crash overlay
+            }
             String report = formatCrash(app, thread, throwable);
             try {
                 File out = new File(Guest.runDir(app), CRASH_FILE);

@@ -1,10 +1,10 @@
 # Repository Agent Guidelines (`asoft-ios-android-fork`)
 
 ## 1. Structural Code Intelligence & Static Analysis (`codegraph` + Android `fallow` Equivalents)
-- **Use CodeGraph first** (`@colbymchenry/codegraph`) for symbol lookups, callers/callees, dependency mapping, and impact analysis before refactoring across Java and C/C++ files:
+- **MANDATORY — Use CodeGraph FIRST** (`@colbymchenry/codegraph`) for EVERY bug investigation, symbol lookup, caller/callee trace, dependency mapping, and impact analysis before modifying Java or C/C++ files:
   - Keep the local index out of Git: `codegraph init --local-only` (`.codegraph/` is gitignored).
-  - Check index freshness with `codegraph status` (and `codegraph sync` when running headless).
-  - Use `codegraph cycles` (circular import check), `codegraph impact <symbol>`, and `codegraph affected <files>` to find impacted tests.
+  - Always check index freshness with `codegraph status` and update after edits with `codegraph sync`.
+  - Use `codegraph query <symbol>`, `codegraph callers <symbol>`, `codegraph callees <symbol>`, `codegraph impact <symbol>`, `codegraph affected <files>`, and `codegraph cycles` (must always report 0 circular imports).
   - Always verify exact line numbers and code directly in source files after querying the graph — never hallucinate symbols or APIs.
 - **Android / Java / NDK C equivalents of `npm run fallow`:**
   - **Duplication / Copy-Paste:** `npx jscpd app/src/main/` (Java + C + Python token-based clone detection).
@@ -20,6 +20,11 @@
 ## 3. Stability & Safety Rules
 - **Issue #92 (`kgsl_shim.c`):** Do NOT modify `app/src/main/cpp/kgsl_shim.c` during ongoing hardware A/B isolation testing unless explicitly requested.
 - **CompatConfig Guard Enforcement:** Always route Developer Mode exit, reset, and `Auto for GPU` through `CompatConfig.exitDevMode()` and `CompatConfig.isAffectedKgslGpu()` (`GpuCheck.forStart()` + `!r.system`), ensuring all 4 required Issue #92 guards lock ON whenever `devUnlockGuards == false` on affected Snapdragon GPUs (covered by `CompatConfigTest`).
+- **Crash & Logging Integrity:**
+  - Never overwrite `AppExit`'s uncaught exception handler without calling `AppExit.shouldIsolateOemHookCrash()` and `AppExit.recordUncaughtCrash()` so upstream `CrashReport` records and `RecordNotice` ("The app crashed") always work when logging is ON.
+  - When master logging (`CompatConfig.liveDisableAllLogging`) is OFF, zero log writes, zero crash-record writes, and zero background exit checks may run, and every UI surface (`LogsActivity`, `LiveTerminalDialog`, `MainActivity` Settings) must clearly show that logging is OFF.
+  - Deduplicate all log lists (`LogsActivity`, `LiveTerminalDialog`, `LogHtmlExporter`) by canonical `File` path so no file (`app.txt`, `last-*.txt`, etc.) is ever shown twice.
+  - Health check / repair (`AppLog.repairDamagedLogs`) must scan active logs, `last-*.txt`, AND `reboot-*` archives for both raw NUL bytes and dead `[Damaged log: ...]` placeholders.
 - **Main Thread / Performance:** Never perform synchronous flash I/O or acquire heavy global locks (`synchronized (Guest.class)`) on the Android UI thread (`ScreenActivity.doFrame()`, touch handlers).
 - **Single Source of Truth for Logs (`LogCatalog.java`):** Register every new static log file ONLY in `LogCatalog.java` (never duplicate hardcoded log lists in `RunLogs`, `LiveTerminalDialog`, `AppLog`, or `LogHtmlExporter`). `LogCatalogConsistencyTest` enforces 0 duplicates and 100% coverage.
 - **Logging Self-Healing:** Any log reader must use `RunLogs.sanitizeAndRecover()` to handle F2FS zero-filled (`0x00`) extents after hard reboots, and never allow raw log text to be injected as unescaped HTML.

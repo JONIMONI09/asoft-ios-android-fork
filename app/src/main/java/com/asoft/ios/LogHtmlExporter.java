@@ -138,9 +138,18 @@ final class LogHtmlExporter {
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
         List<LogEntry> entries = new ArrayList<>();
 
-        // 1. All RunLogs driven by LogCatalog (includes serial, app, qemu-stderr, qemu.log, kgsl-trace + .prev,
-        //    boot-diag, last-ui-freeze, last-app-crash, touch.txt, reboot-* archives, previous runs, and setup logs)
+        // 1. All RunLogs driven by LogCatalog (deduplicated by canonical path)
+        java.util.Set<String> seenPaths = new java.util.HashSet<>();
         for (RunLogs.Item it : RunLogs.all(c)) {
+            String canon;
+            try {
+                canon = it.file.getCanonicalPath();
+            } catch (IOException ignored) {
+                canon = it.file.getAbsolutePath();
+            }
+            if (!seenPaths.add(canon)) {
+                continue;
+            }
             String raw = RunLogs.tail(it.file, MAX_BYTES_PER_LOG, it.charset);
             String scrubbed = CrashText.scrub(raw, pre);
             String cat = LogCatalog.categoryForKey(it.key);
