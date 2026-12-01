@@ -320,6 +320,7 @@ final class CompatConfig {
             cfg.keepCrashLogs = true;
         }
         save(c, cfg);
+        PerfConfig.applyLive(PerfConfig.load(c));
     }
 
     static boolean needsGpuPrompt(Context c) {

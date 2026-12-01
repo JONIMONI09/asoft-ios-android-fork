@@ -857,15 +857,85 @@ final class CrashReport {
     }
 
     /**
-     * "Report on GitHub": the new issue page with @r filled in (what fits the link), the whole report on the
-     * clipboard for what did not. The user reads it there and submits it, or not. Off the UI thread: it scrubs.
+     * Anti-spam pre-report confirmation prompt shown before opening GitHub:
+     * explains whether this was an Android/unsaved close vs a real crash, reminds the user
+     * not to spam the upstream repository (and to check for updates first), and offers 1-tap
+     * offline HTML Diagnostic Dossier export alongside the existing GitHub reporting flow.
+     */
+    static void confirmBeforeGitHubReport(Activity a, Record r, String customSummary, Runnable proceedToGitHub) {
+        if (a == null || a.isFinishing() || a.isDestroyed()) {
+            return;
+        }
+        String sum = r != null ? r.summary() : (customSummary != null ? customSummary : "");
+        boolean nonCrashClose = sum.startsWith("The app was closed");
+        StringBuilder msg = new StringBuilder();
+        if (nonCrashClose) {
+            msg.append("Why this happened:\n")
+                    .append("The app was closed without a clean shutdown (for example, closed without saving properly, Android low-memory killer, or battery manager). ")
+                    .append("This is usually NOT an app bug and does not need a GitHub issue.\n\n");
+        } else if (!sum.isEmpty()) {
+            msg.append("Detected event: ").append(sum).append("\n\n");
+        }
+        msg.append("Before opening GitHub:\n")
+                .append("• Please check Settings > Check for updates first — a newer update may already fix this issue.\n")
+                .append("• You are running a community fork build; please do not spam the upstream developer's repository with duplicate or non-crash reports.\n")
+                .append("• You can export a complete offline HTML Diagnostic Dossier right now to inspect or share all logs cleanly.");
+        new AlertDialog.Builder(a)
+                .setTitle(nonCrashClose ? "App closed without saving?" : "Before reporting on GitHub")
+                .setMessage(msg.toString())
+                .setPositiveButton("Continue to GitHub", (d, w) -> proceedToGitHub.run())
+                .setNeutralButton("Export HTML Dossier", (d, w) -> exportDossierFromPrompt(a))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static void exportDossierFromPrompt(Activity a) {
+        Toast.makeText(a, "Exporting offline HTML Diagnostic Dossier…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                LogHtmlExporter.ExportResult res = LogHtmlExporter.exportToDownloads(a);
+                a.runOnUiThread(() -> {
+                    if (a.isFinishing() || a.isDestroyed()) {
+                        return;
+                    }
+                    AlertDialog.Builder b = new AlertDialog.Builder(a)
+                            .setTitle("Diagnostic Dossier saved")
+                            .setMessage("Saved " + res.logCount + " log(s) to:\n" + res.displayPath
+                                    + "\n\nYou can inspect it offline or share/attach it to a report.")
+                            .setNegativeButton("Done", null);
+                    if (res.uri != null) {
+                        b.setPositiveButton("Share HTML", (d2, w2) -> {
+                            Intent share = new Intent(Intent.ACTION_SEND)
+                                    .setType("text/html")
+                                    .putExtra(Intent.EXTRA_STREAM, res.uri)
+                                    .putExtra(Intent.EXTRA_SUBJECT, res.fileName)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            a.startActivity(Intent.createChooser(share, "Share Diagnostic Dossier"));
+                        });
+                    }
+                    b.show();
+                });
+            } catch (Exception e) {
+                a.runOnUiThread(() -> {
+                    if (!a.isFinishing() && !a.isDestroyed()) {
+                        Toast.makeText(a, "Export failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }, "crash-html-export").start();
+    }
+
+    /**
+     * "Report on GitHub": shows the anti-spam confirmation prompt first, then opens the new issue page
+     * with @r filled in (what fits the link) and the whole report on the clipboard.
      */
     static void openIssue(Activity a, Record r) {
-        once(a, CrashText.reportKey(today(), r.kind, r.cause), () -> new Thread(() -> {
-            String title = reportTitle(r), all = title + "\n\n" + report(a, r, false);
-            String url = CrashText.issueUrl(REPO, title, report(a, r, true));
-            a.runOnUiThread(() -> issueNow(a, all, url));
-        }, "report-issue").start());
+        confirmBeforeGitHubReport(a, r, null, () ->
+                once(a, CrashText.reportKey(today(), r.kind, r.cause), () -> new Thread(() -> {
+                    String title = reportTitle(r), all = title + "\n\n" + report(a, r, false);
+                    String url = CrashText.issueUrl(REPO, title, report(a, r, true));
+                    a.runOnUiThread(() -> issueNow(a, all, url));
+                }, "report-issue").start()));
     }
 
     private static String today() {
@@ -898,7 +968,8 @@ final class CrashReport {
     /** As above for a log that is no record (the app's log, the GPU check's): @blocks under @facts. */
     static void openIssue(Activity a, String title, String what, String cause, LinkedHashMap<String, String> facts,
             List<CrashText.Block> blocks) {
-        once(a, CrashText.reportKey(today(), "log", title), () -> openIssueNow(a, title, what, cause, facts, blocks));
+        confirmBeforeGitHubReport(a, null, what, () ->
+                once(a, CrashText.reportKey(today(), "log", title), () -> openIssueNow(a, title, what, cause, facts, blocks)));
     }
 
     private static void openIssueNow(Activity a, String title, String what, String cause, LinkedHashMap<String, String> facts,
@@ -923,8 +994,9 @@ final class CrashReport {
 
     /** A new issue with only the app's and phone's facts and the question: for a problem the logs do not show. */
     static void openInWords(Activity a, LinkedHashMap<String, String> facts) {
-        open(a, CrashText.issueUrl(REPO, "", CrashText.body(facts, "Nothing in the app's log (opened from Logs)", "(none)",
-                new ArrayList<CrashText.Block>(), false)));
+        confirmBeforeGitHubReport(a, null, "Manual issue report from Logs", () ->
+                open(a, CrashText.issueUrl(REPO, "", CrashText.body(facts, "Nothing in the app's log (opened from Logs)", "(none)",
+                        new ArrayList<CrashText.Block>(), false))));
     }
 
     private static void issueNow(Activity a, String all, String url) {
@@ -1054,10 +1126,11 @@ final class CrashReport {
         new AlertDialog.Builder(a)
                 .setTitle("Report: " + r.summary())
                 .setView(sv)
-                .setPositiveButton("Open on GitHub", (dl, w) -> once(a, CrashText.reportKey(today(), r.kind, r.cause), () -> {
-                    copy(a, all);
-                    open(a, CrashText.issueUrl(REPO, title, report(a, r, true)));
-                }))
+                .setPositiveButton("Open on GitHub", (dl, w) -> confirmBeforeGitHubReport(a, r, null, () ->
+                        once(a, CrashText.reportKey(today(), r.kind, r.cause), () -> {
+                            copy(a, all);
+                            open(a, CrashText.issueUrl(REPO, title, report(a, r, true)));
+                        })))
                 .setNeutralButton("Copy", (dl, w) -> {
                     copy(a, all);
                     Toast.makeText(a, "Copied", Toast.LENGTH_SHORT).show();
