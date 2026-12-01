@@ -452,18 +452,26 @@ public class MainActivity extends Activity {
 
         registerStopDownloadReceiver();
 
+        boolean downloadFromIntent = false;
         if (saved == null) {
             showCrashOf(getIntent());
             maybeAutoOpenLastCrashIssue();
-            if (!maybeDownloadUpdateFromIntent(getIntent())) {
+            downloadFromIntent = maybeDownloadUpdateFromIntent(getIntent());
+            if (!downloadFromIntent) {
                 ApkUpdater.ReleaseAsset unfinished = ApkUpdater.loadPendingDownload(this);
                 if (unfinished != null) {
                     promptUnfinishedUpdate(unfinished);
                 }
             }
         }
-        // Always clear any leftover update APK / .part files on fresh launch so the update folder starts clean
-        new Thread(() -> ApkUpdater.clearCache(getApplicationContext()), "update-cache-clean").start();
+        // Clear any leftover update APK / .part files on fresh launch, but never race an active download
+        if (!downloadFromIntent && !ApkUpdater.isDownloadActive()) {
+            new Thread(() -> {
+                if (!ApkUpdater.isDownloadActive()) {
+                    ApkUpdater.clearCache(getApplicationContext());
+                }
+            }, "update-cache-clean").start();
+        }
     }
 
     private boolean maybeDownloadUpdateFromIntent(Intent i) {
@@ -847,6 +855,10 @@ public class MainActivity extends Activity {
     }
 
     private void beginVerifiedApkDownload(ApkUpdater.ReleaseAsset asset) {
+        if (ApkUpdater.isDownloadActive()) {
+            Toast.makeText(this, "An update download is already in progress.", Toast.LENGTH_SHORT).show();
+            return;
+        }
         AlertDialog progress = new AlertDialog.Builder(this)
                 .setTitle("Downloading " + asset.tag)
                 .setMessage("Downloading " + asset.assetName + "…\n(Progress is also shown in the status bar notification.)")
@@ -2379,14 +2391,14 @@ public class MainActivity extends Activity {
         heading(container, "Compatibility & Diagnostics");
         LinearLayout diagGroup = group(container, 0);
         compat26Value = row(diagGroup, "iOS 26 GPU compatibility (#92)", v -> { reopen.run(); showCompat26Dialog(); });
-        TextView autoCrashVal = row(diagGroup, "Auto-open crash report issue", v -> {
+        final TextView[] autoCrashVal = new TextView[1];
+        autoCrashVal[0] = row(diagGroup, "Auto-open crash report issue", v -> {
             toggleAutoCrashIssue();
-            if (hubRef[0] != null) {
-                hubRef[0].dismiss();
-                showSettingsHubDialog();
+            if (autoCrashVal[0] != null) {
+                autoCrashVal[0].setText(autoCrashIssueEnabled() ? "On" : "Off");
             }
         });
-        autoCrashVal.setText(autoCrashIssueEnabled() ? "On" : "Off");
+        autoCrashVal[0].setText(autoCrashIssueEnabled() ? "On" : "Off");
         logsValue = row(diagGroup, "Logs", v -> { reopen.run(); startActivity(new Intent(this, LogsActivity.class)); });
         row(diagGroup, "Engine test", v -> { reopen.run(); showEngineTestDialog(); });
 
@@ -2490,23 +2502,177 @@ public class MainActivity extends Activity {
         adbWarn.setVisibility(View.VISIBLE);
     }
 
+    private LinearLayout makeCompatCard(int bgColor, int strokeColor) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(14));
+        bg.setStroke(Math.max(1, dp(0.75f)), strokeColor);
+        card.setBackground(bg);
+        return card;
+    }
+
+    private TextView makeCompatBadge(String text, int textColor, int bgColor, int strokeColor) {
+        TextView badge = new TextView(this);
+        badge.setText(text);
+        badge.setTextSize(10);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(textColor);
+        badge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(8));
+        bg.setStroke(Math.max(1, dp(0.75f)), strokeColor);
+        badge.setBackground(bg);
+        return badge;
+    }
+
+    private void addCompatSectionHeader(LinearLayout parent, String title, int topMarginDp) {
+        TextView hdr = new TextView(this);
+        hdr.setText(title);
+        hdr.setTextSize(11);
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextColor(0xff98989f);
+        hdr.setLetterSpacing(0.06f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(topMarginDp);
+        lp.bottomMargin = dp(6);
+        lp.leftMargin = dp(4);
+        parent.addView(hdr, lp);
+    }
+
+    private static final class CompatSwitchRow {
+        final android.widget.Switch toggle;
+        final TextView titleView;
+        final TextView subtitleView;
+        final TextView statusBadge;
+
+        CompatSwitchRow(android.widget.Switch toggle, TextView titleView, TextView subtitleView, TextView statusBadge) {
+            this.toggle = toggle;
+            this.titleView = titleView;
+            this.subtitleView = subtitleView;
+            this.statusBadge = statusBadge;
+        }
+
+        void setLogBlocked(boolean blocked) {
+            toggle.setEnabled(!blocked);
+            titleView.setTextColor(blocked ? 0xff98989f : 0xfff2f2f7);
+            subtitleView.setTextColor(blocked ? 0xff787880 : 0xffa1a1aa);
+            statusBadge.setVisibility(blocked ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private CompatSwitchRow addCompatSwitchRow(
+            LinearLayout card, boolean addTopDivider, String title, String subtitle,
+            String staticBadge, int staticBadgeColor, boolean initialChecked, boolean logBlocked,
+            android.widget.CompoundButton.OnCheckedChangeListener onToggle, View.OnClickListener onInfo) {
+        if (addTopDivider) {
+            View div = new View(this);
+            div.setBackgroundColor(LINE);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
+            dlp.leftMargin = dp(14);
+            dlp.rightMargin = dp(14);
+            card.addView(div, dlp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(54));
+        row.setPadding(dp(14), dp(11), dp(12), dp(11));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.setPadding(0, 0, dp(10), 0);
+
+        LinearLayout titleLine = new LinearLayout(this);
+        titleLine.setOrientation(LinearLayout.HORIZONTAL);
+        titleLine.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextSize(14);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvTitle.setTextColor(0xfff2f2f7);
+        titleLine.addView(tvTitle, new LinearLayout.LayoutParams(-2, -2));
+
+        if (staticBadge != null) {
+            TextView sb = makeCompatBadge(staticBadge, staticBadgeColor, 0x26ff9f0a, 0x66ff9f0a);
+            LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(-2, -2);
+            sblp.leftMargin = dp(7);
+            titleLine.addView(sb, sblp);
+        }
+
+        TextView logsOffBadge = makeCompatBadge("LOGS OFF", 0xffffc078, 0x24ff9f0a, 0x55ff9f0a);
+        logsOffBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lblp = new LinearLayout.LayoutParams(-2, -2);
+        lblp.leftMargin = dp(7);
+        titleLine.addView(logsOffBadge, lblp);
+
+        textCol.addView(titleLine);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextSize(11.5f);
+        tvSub.setTextColor(0xffa1a1aa);
+        tvSub.setPadding(0, dp(2), 0, 0);
+        textCol.addView(tvSub);
+
+        if (onInfo != null) {
+            textCol.setOnClickListener(onInfo);
+        }
+
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setChecked(initialChecked);
+        sw.setMinHeight(dp(44));
+        if (onToggle != null) {
+            sw.setOnCheckedChangeListener(onToggle);
+        }
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(sw, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(row);
+
+        CompatSwitchRow holder = new CompatSwitchRow(sw, tvTitle, tvSub, logsOffBadge);
+        if (logBlocked) {
+            holder.setLogBlocked(true);
+        }
+        return holder;
+    }
+
     private void showCompat26Dialog() {
         final boolean affectedKgsl = CompatConfig.isAffectedKgslGpu(this);
+        final boolean hasGpuCheck = CompatConfig.hasGpuCheckResult(this);
         CompatConfig.Config cfg = CompatConfig.load(this).copy();
-        final String[] labels = {
-                "Vanilla 0.1.7 fallback (disable all shims/overrides)",
-                "KGSL crash trace (kgsl-trace.txt; O_SYNC if enabled)",
-                "Crash-safe O_SYNC logging (app / stderr / serial in compat mode)",
-                "Multi-VMA host-import bounce (cached 3-way byte-diff shadow)",
-                "KGSL cache sync (batched BO sync on submit & wait)",
-                "Compat feature guard (strip sparse & host_image_copy)",
-                "Submit throttle (serialize & bound queue submits)",
-                "Disable lazy IOSurface reparking (REIMS_VGPU_LAZY_MAPPINGS=lists)",
-                "Opt-in: Bounce ALL host-pointer imports (even 1-VMA)",
-                "Opt-in: Dedicated Turnip KGSL import thread (always)",
-                "Opt-in: Turnip safe debug flags (noubwc,flushall,sysmem)",
-                "Opt-in: Verbose engine memory logging (reims + metal2vulkan)",
-                "Safety: Keep & auto-archive crash/reboot logs (F2FS dir fsync)"
+        final String[] titles = {
+                "Vanilla 0.1.7 fallback",
+                "KGSL crash trace",
+                "Crash-safe O_SYNC logging",
+                "Multi-VMA bounce",
+                "KGSL cache sync",
+                "Compat feature guard",
+                "Submit throttle",
+                "Disable lazy IOSurface reparking",
+                "Bounce ALL host imports",
+                "Dedicated KGSL import thread",
+                "Turnip safe debug flags",
+                "Verbose engine logs",
+                "Keep & auto-archive crash logs"
+        };
+        final String[] subtitles = {
+                "Bypasses all shims & overrides (stock 0.1.7 behavior).",
+                "Logs GPU submits and KGSL calls to kgsl-trace.txt.",
+                "Flushes logs directly to storage so lines survive a reboot.",
+                "Shadow-copies multi-VMA host-pointer imports safely.",
+                "Batches KGSL cache syncs on submit and completion.",
+                "Hides sparse binding & host_image_copy at init time.",
+                "Serializes concurrent Vulkan submits cleanly.",
+                "Caution: can hit Android's 65,530 map limit during setup.",
+                "Shadow-copies even single-VMA host imports (extra RAM).",
+                "Forces Turnip to always use a dedicated import thread.",
+                "Disables UBWC compression & forces sysmem (slow).",
+                "Detailed reims vGPU & metal2vulkan memory logs.",
+                "F2FS-safe log flush & automatic reboot log archiving."
         };
         final boolean[] checked = {
                 cfg.vanillaFallback,
@@ -2523,107 +2689,148 @@ public class MainActivity extends Activity {
                 cfg.verboseEngineLogs,
                 cfg.keepCrashLogs
         };
+
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.setPadding(dp(24), dp(18), dp(16), dp(8));
+        titleRow.setPadding(dp(22), dp(18), dp(16), dp(8));
         TextView titleTxt = new TextView(this);
         titleTxt.setText("iOS 26 GPU compatibility (#92)");
-        titleTxt.setTextSize(19);
+        titleTxt.setTextSize(18.5f);
         titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
-        titleTxt.setTextColor(TEXT);
+        titleTxt.setTextColor(0xfff2f2f7);
         titleRow.addView(titleTxt, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView autoBtn = Ui.link(this, "Auto for GPU", Ui.LINK, null);
-        autoBtn.setTextSize(14);
-        autoBtn.setPadding(0, 0, dp(10), 0);
+        autoBtn.setTextSize(13.5f);
+        autoBtn.setPadding(dp(6), dp(4), dp(10), dp(4));
         titleRow.addView(autoBtn);
         TextView helpBtn = Ui.link(this, " ? ", Ui.LINK, v -> showCompat26HelpDialog());
-        helpBtn.setTextSize(18);
+        helpBtn.setTextSize(17.5f);
         helpBtn.setTypeface(Typeface.DEFAULT_BOLD);
         titleRow.addView(helpBtn);
 
         LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
-        listBox.setPadding(dp(20), dp(8), dp(20), dp(14));
+        listBox.setPadding(dp(18), dp(8), dp(18), dp(16));
         final boolean devUnlocked = cfg.devUnlockGuards;
         final boolean enforceLock = affectedKgsl && !devUnlocked;
-        if (affectedKgsl && !devUnlocked) {
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        // Top Status Card: High-contrast readable protection summary (replaces unreadable grey checkboxes)
+        if (enforceLock) {
             GpuCheck.Result r = GpuCheck.dir(this).isDirectory() ? GpuCheck.last(this) : null;
             String gpuName = (r != null && r.gpu != null && !r.gpu.isEmpty()) ? r.gpu : "Snapdragon / KGSL";
-            TextView lockBanner = new TextView(this);
-            lockBanner.setText("✓ " + gpuName + " — 4 required #92 freeze protections are active & locked ON.");
-            lockBanner.setTextSize(12.5f);
-            lockBanner.setTextColor(0xff30d158);
-            lockBanner.setPadding(dp(12), dp(9), dp(12), dp(9));
-            android.graphics.drawable.GradientDrawable okBg = new android.graphics.drawable.GradientDrawable();
-            okBg.setColor(0x1f30d158);
-            okBg.setCornerRadius(dp(12));
-            okBg.setStroke(Math.max(1, dp(0.75f)), 0x4430d158);
-            lockBanner.setBackground(okBg);
-            LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(-1, -2);
-            lbp.bottomMargin = dp(12);
-            listBox.addView(lockBanner, lbp);
+            LinearLayout okCard = makeCompatCard(0xff142419, 0xff2c5e3b);
+            okCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+            LinearLayout okHead = new LinearLayout(this);
+            okHead.setOrientation(LinearLayout.HORIZONTAL);
+            okHead.setGravity(Gravity.CENTER_VERTICAL);
+            TextView okTitle = new TextView(this);
+            okTitle.setText("✓ " + gpuName + " — Freeze Protection Active");
+            okTitle.setTextSize(13.5f);
+            okTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            okTitle.setTextColor(0xffe8f5ec);
+            okHead.addView(okTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView okBadge = makeCompatBadge("LOCKED ON", 0xff6be38a, 0x2630d158, 0x6630d158);
+            LinearLayout.LayoutParams oblp = new LinearLayout.LayoutParams(-2, -2);
+            oblp.leftMargin = dp(8);
+            okHead.addView(okBadge, oblp);
+            okCard.addView(okHead);
+
+            TextView okBody = new TextView(this);
+            okBody.setText("Required Issue #92 guards active: Multi-VMA Bounce · KGSL Cache Sync · Compat Feature Guard · Submit Throttle.\n"
+                    + "Vanilla 0.1.7 fallback is locked OFF for safety.");
+            okBody.setTextSize(12);
+            okBody.setTextColor(0xffc7e6cf);
+            okBody.setPadding(0, dp(6), 0, 0);
+            okCard.addView(okBody);
+
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+            clp.bottomMargin = dp(6);
+            listBox.addView(okCard, clp);
+        } else if (!hasGpuCheck && !devUnlocked) {
+            LinearLayout infoCard = makeCompatCard(0xff181d26, 0xff2c3a4f);
+            infoCard.setPadding(dp(14), dp(11), dp(14), dp(11));
+            TextView infoTxt = new TextView(this);
+            infoTxt.setText("GPU check has not run yet. On affected Snapdragon GPUs, the four Issue #92 freeze protections "
+                    + "will automatically activate and lock ON after the first GPU check.");
+            infoTxt.setTextSize(12);
+            infoTxt.setTextColor(0xffd2e2fa);
+            infoCard.addView(infoTxt);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, -2);
+            ilp.bottomMargin = dp(6);
+            listBox.addView(infoCard, ilp);
         }
 
-        final AlertDialog[] dlgRef = new AlertDialog[1];
+        // Developer Mode Card (only when 7-tap unlocked)
         if (devUnlocked) {
-            TextView devBanner = new TextView(this);
-            devBanner.setText("DEVELOPER MODE (#92 A/B Testing)\n"
-                    + "Guards & Vanilla fallback unlocked. Disabling guards on SM8650 may freeze/reboot the device. "
-                    + "Keep Vanilla OFF during A/B tests so KGSL trace + O_SYNC are recorded.");
-            devBanner.setTextSize(11.5f);
-            devBanner.setTextColor(0xffff6961);
-            devBanner.setPadding(dp(12), dp(9), dp(12), dp(9));
-            android.graphics.drawable.GradientDrawable devBg = new android.graphics.drawable.GradientDrawable();
-            devBg.setColor(0x1fff453a);
-            devBg.setCornerRadius(dp(12));
-            devBg.setStroke(Math.max(1, dp(0.75f)), 0x55ff453a);
-            devBanner.setBackground(devBg);
-            LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(-1, -2);
-            dbp.bottomMargin = dp(10);
-            listBox.addView(devBanner, dbp);
+            LinearLayout devCard = makeCompatCard(0xff2a1517, 0xff6e3035);
+            devCard.setPadding(dp(14), dp(12), dp(14), dp(12));
 
-            LinearLayout presetRow1 = new LinearLayout(this);
-            presetRow1.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout devHead = new LinearLayout(this);
+            devHead.setOrientation(LinearLayout.HORIZONTAL);
+            devHead.setGravity(Gravity.CENTER_VERTICAL);
+            TextView devTitle = new TextView(this);
+            devTitle.setText("Developer Mode (#92 A/B Testing)");
+            devTitle.setTextSize(13.5f);
+            devTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            devTitle.setTextColor(0xffffd6d2);
+            devHead.addView(devTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+            devHead.addView(makeCompatBadge("UNLOCKED", 0xffff9e96, 0x33ff453a, 0x88ff453a));
+            devCard.addView(devHead);
+
+            TextView devBody = new TextView(this);
+            devBody.setText("Disabling required guards on affected Snapdragon GPUs may freeze/reboot the device. "
+                    + "Exiting Developer Mode restores all options to safe defaults and re-locks all 4 guards ON.");
+            devBody.setTextSize(11.8f);
+            devBody.setTextColor(0xffffb4ae);
+            devBody.setPadding(0, dp(5), 0, dp(10));
+            devCard.addView(devBody);
+
+            LinearLayout presetRow = new LinearLayout(this);
+            presetRow.setOrientation(LinearLayout.HORIZONTAL);
             String[] pNames = {"Run 1: 4 OFF", "Run 2: FeatGuard", "Run 3: Multi-VMA"};
             TextView[] pBtns = new TextView[3];
             for (int pi = 0; pi < 3; pi++) {
                 TextView pb = new TextView(this);
                 pb.setText(pNames[pi]);
-                pb.setTextSize(12);
+                pb.setTextSize(11.5f);
                 pb.setTypeface(Typeface.DEFAULT_BOLD);
-                pb.setTextColor(TEXT);
+                pb.setTextColor(0xfff2f2f7);
                 pb.setGravity(Gravity.CENTER);
                 pb.setPadding(dp(6), dp(9), dp(6), dp(9));
                 android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-                bg.setColor(0xff222226);
+                bg.setColor(0xff232328);
                 bg.setCornerRadius(dp(10));
-                bg.setStroke(Math.max(1, dp(0.75f)), 0xff3a3a40);
+                bg.setStroke(Math.max(1, dp(0.75f)), 0xff44444c);
                 pb.setBackground(bg);
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, -2, 1f);
                 if (pi > 0) plp.leftMargin = dp(6);
-                presetRow1.addView(pb, plp);
+                presetRow.addView(pb, plp);
                 pBtns[pi] = pb;
             }
-            LinearLayout.LayoutParams prlp = new LinearLayout.LayoutParams(-1, -2);
-            prlp.bottomMargin = dp(8);
-            listBox.addView(presetRow1, prlp);
+            devCard.addView(presetRow, new LinearLayout.LayoutParams(-1, -2));
 
             TextView bRelock = new TextView(this);
-            bRelock.setText("Re-lock #92 guards & Exit Developer Mode");
+            bRelock.setText("Exit Developer Mode & Restore Safe Defaults");
             bRelock.setTextSize(12.5f);
             bRelock.setTypeface(Typeface.DEFAULT_BOLD);
-            bRelock.setTextColor(0xffff6961);
+            bRelock.setTextColor(0xffffd6d2);
             bRelock.setGravity(Gravity.CENTER);
-            bRelock.setPadding(dp(10), dp(9), dp(10), dp(9));
+            bRelock.setPadding(dp(10), dp(10), dp(10), dp(10));
             android.graphics.drawable.GradientDrawable relBg = new android.graphics.drawable.GradientDrawable();
-            relBg.setColor(0x22ff453a);
+            relBg.setColor(0xff4a1d21);
             relBg.setCornerRadius(dp(10));
-            relBg.setStroke(Math.max(1, dp(0.75f)), 0x66ff453a);
+            relBg.setStroke(Math.max(1, dp(0.75f)), 0xff8c3d44);
             bRelock.setBackground(relBg);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-            rlp.bottomMargin = dp(12);
-            listBox.addView(bRelock, rlp);
+            rlp.topMargin = dp(8);
+            devCard.addView(bRelock, rlp);
+
+            LinearLayout.LayoutParams dclp = new LinearLayout.LayoutParams(-1, -2);
+            dclp.bottomMargin = dp(6);
+            listBox.addView(devCard, dclp);
 
             pBtns[0].setOnClickListener(v -> {
                 CompatConfig.save(this, CompatConfig.Config.issue92TestRun1AllOff());
@@ -2644,123 +2851,161 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Saved Run 3 (Multi-VMA Bounce only + KGSL trace & O_SYNC ON). Launch iOS 26 to test.", Toast.LENGTH_LONG).show();
             });
             bRelock.setOnClickListener(v -> {
-                CompatConfig.Config safe = affectedKgsl
-                        ? CompatConfig.Config.recommendedForKnownKgslBug()
-                        : CompatConfig.Config.safeDefaults();
-                safe.devUnlockGuards = false;
-                CompatConfig.save(this, safe);
+                CompatConfig.exitDevMode(this);
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
-                Toast.makeText(this, "Developer Mode closed — required #92 KGSL protections re-locked ON.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, affectedKgsl
+                        ? "Developer Mode closed — all options restored and required #92 guards locked ON."
+                        : "Developer Mode closed — all options restored to safe defaults.", Toast.LENGTH_LONG).show();
             });
         }
 
         final boolean[] disableAllLogs = {cfg.disableAllLogging};
-        final android.widget.CheckBox[] boxes = new android.widget.CheckBox[labels.length];
-        for (int i = 0; i < labels.length; i++) {
-            final int idx = i;
-            boolean lockedOn = enforceLock && (i == 3 || i == 4 || i == 5 || i == 6);
-            boolean lockedOff = enforceLock && i == 0;
-            boolean isLogOpt = (i == 1 || i == 2 || i == 11 || i == 12);
-            boolean forcedLogOff = isLogOpt && disableAllLogs[0];
-            android.widget.CheckBox cb = new android.widget.CheckBox(this);
-            cb.setText(lockedOn ? labels[i] + " [Locked ON]"
-                    : lockedOff ? labels[i] + " [Locked OFF]"
-                    : forcedLogOff ? labels[i] + " [Logs OFF]"
-                    : labels[i]);
-            cb.setTextSize(13.5f);
-            cb.setChecked(lockedOn || (!lockedOff && !forcedLogOff && checked[i]));
-            checked[i] = cb.isChecked();
-            if (lockedOn || lockedOff || forcedLogOff) {
-                cb.setEnabled(false);
-                cb.setAlpha(0.55f);
+        final boolean[] priorKeepCrashLogs = {cfg.disableAllLogging ? true : cfg.keepCrashLogs};
+        final boolean[] programmaticUpdate = {false};
+        final CompatSwitchRow[] rows = new CompatSwitchRow[titles.length];
+
+        // Helper to bind any option index (0..12) to a styled Switch row inside a card
+        final java.util.function.BiConsumer<LinearLayout, int[]> populateCard = (card, indices) -> {
+            for (int k = 0; k < indices.length; k++) {
+                final int idx = indices[k];
+                boolean isLogOpt = (idx == 1 || idx == 2 || idx == 11 || idx == 12);
+                boolean blocked = isLogOpt && disableAllLogs[0];
+                if (blocked) {
+                    checked[idx] = false;
+                }
+                String staticBadge = (idx == 0 || idx == 7) ? "CAUTION" : null;
+                int staticBadgeColor = 0xffffc078;
+                rows[idx] = addCompatSwitchRow(
+                        card,
+                        k > 0,
+                        titles[idx],
+                        subtitles[idx],
+                        staticBadge,
+                        staticBadgeColor,
+                        checked[idx],
+                        blocked,
+                        (btn, isChecked) -> {
+                            checked[idx] = isChecked;
+                            if (idx == 12 && !disableAllLogs[0]) {
+                                priorKeepCrashLogs[0] = isChecked;
+                            }
+                            if (!programmaticUpdate[0] && isChecked && idx != 12) {
+                                showCompat26OptionInfo(btn, titles[idx], idx, checked);
+                            }
+                        },
+                        v -> showCompat26OptionInfo(rows[idx] != null ? rows[idx].toggle : null, titles[idx], idx, checked));
             }
-            if (!lockedOn && !lockedOff) {
-                cb.setOnCheckedChangeListener((btn, isChecked) -> {
-                    checked[idx] = isChecked;
-                    if (isChecked) {
-                        showCompat26OptionInfo(cb, labels[idx], idx, checked);
+        };
+
+        // Card 1: Logging & Crash Safety (always visible)
+        addCompatSectionHeader(listBox, "LOGGING & CRASH SAFETY", 6);
+        LinearLayout logCard = makeCompatCard(0xff19191c, 0xff26262a);
+        addCompatSwitchRow(
+                logCard,
+                false,
+                "Disable all logging",
+                "Stops all runtime logs and hides the floating Terminal.",
+                null,
+                0,
+                disableAllLogs[0],
+                false,
+                (btn, isChecked) -> {
+                    disableAllLogs[0] = isChecked;
+                    programmaticUpdate[0] = true;
+                    try {
+                        for (int logIdx : new int[] {1, 2, 11, 12}) {
+                            CompatSwitchRow r = rows[logIdx];
+                            if (r == null) {
+                                continue;
+                            }
+                            if (isChecked) {
+                                checked[logIdx] = false;
+                                r.toggle.setChecked(false);
+                                r.setLogBlocked(true);
+                            } else {
+                                r.setLogBlocked(false);
+                                if (logIdx == 12) {
+                                    boolean restoreKeep = priorKeepCrashLogs[0];
+                                    checked[12] = restoreKeep;
+                                    r.toggle.setChecked(restoreKeep);
+                                }
+                            }
+                        }
+                    } finally {
+                        programmaticUpdate[0] = false;
                     }
-                });
-            }
-            boxes[i] = cb;
-        }
+                },
+                null);
+        // Keep & auto-archive crash logs row (index 12) with top divider inside Card 1
+        rows[12] = addCompatSwitchRow(
+                logCard,
+                true,
+                titles[12],
+                subtitles[12],
+                null,
+                0,
+                !disableAllLogs[0] && checked[12],
+                disableAllLogs[0],
+                (btn, isChecked) -> {
+                    checked[12] = isChecked;
+                    if (!disableAllLogs[0]) {
+                        priorKeepCrashLogs[0] = isChecked;
+                    }
+                },
+                v -> showCompat26OptionInfo(rows[12].toggle, titles[12], 12, checked));
+        listBox.addView(logCard);
 
-        // Section 1: Essential Logging & Safety (always visible)
-        TextView secLog = new TextView(this);
-        secLog.setText("LOGGING & SAFETY");
-        secLog.setTextSize(11);
-        secLog.setTypeface(Typeface.DEFAULT_BOLD);
-        secLog.setTextColor(DIM);
-        secLog.setPadding(dp(2), dp(2), 0, dp(4));
-        listBox.addView(secLog);
-
-        android.widget.CheckBox cbDisableAll = new android.widget.CheckBox(this);
-        cbDisableAll.setText("Force disable ALL logging (zero logs & disables Terminal)");
-        cbDisableAll.setTypeface(Typeface.DEFAULT_BOLD);
-        cbDisableAll.setTextSize(13.5f);
-        cbDisableAll.setChecked(disableAllLogs[0]);
-        listBox.addView(cbDisableAll, new LinearLayout.LayoutParams(-1, -2));
-
-        TextView masterDesc = new TextView(this);
-        masterDesc.setText("Stops all runtime logs and disables the floating Terminal while iOS runs.");
-        masterDesc.setTextSize(11.5f);
-        masterDesc.setTextColor(DIM);
-        masterDesc.setPadding(dp(32), 0, 0, dp(6));
-        listBox.addView(masterDesc);
-
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
-        rowLp.topMargin = dp(2);
-        listBox.addView(boxes[12], rowLp); // Safety: Keep & auto-archive crash/reboot logs
-
-        // Section 2 (Dev Mode only): Core #92 A/B testing switches immediately accessible
+        // Card 2 (Dev Mode only): Core #92 A/B Switches
         if (devUnlocked) {
-            TextView secCore = new TextView(this);
-            secCore.setText("CORE #92 A/B SWITCHES");
-            secCore.setTextSize(11);
-            secCore.setTypeface(Typeface.DEFAULT_BOLD);
-            secCore.setTextColor(DIM);
-            secCore.setPadding(dp(2), dp(12), 0, dp(4));
-            listBox.addView(secCore);
-            for (int idx : new int[] {1, 2, 3, 4, 5, 6, 0}) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                lp.topMargin = dp(3);
-                listBox.addView(boxes[idx], lp);
-            }
+            addCompatSectionHeader(listBox, "CORE #92 A/B SWITCHES", 14);
+            LinearLayout coreCard = makeCompatCard(0xff19191c, 0xff26262a);
+            populateCard.accept(coreCard, new int[] {3, 4, 5, 6, 0});
+            listBox.addView(coreCard);
         }
 
-        // Section 3: Collapsible Advanced / Diagnostic options
-        final int[] advIndices = devUnlocked
-                ? new int[] {7, 8, 9, 10, 11}
-                : new int[] {1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11};
-        final String advBaseTitle = devUnlocked
-                ? "Extra opt-in debug options (" + advIndices.length + ")"
-                : "Advanced & diagnostic options (" + advIndices.length + ")";
+        // Collapsible Section: Diagnostics & Experimental (cleanly excludes locked guards in Normal Mode!)
+        final boolean showOptionalShims = !enforceLock && !devUnlocked;
+        final int advCount = showOptionalShims ? 12 : 7;
+        final String advBaseTitle = "Diagnostics & Experimental (" + advCount + ")";
 
         TextView advToggle = new TextView(this);
         advToggle.setText("▸  " + advBaseTitle);
-        advToggle.setTextSize(13);
+        advToggle.setTextSize(13.5f);
         advToggle.setTypeface(Typeface.DEFAULT_BOLD);
         advToggle.setTextColor(LINK);
-        advToggle.setPadding(dp(12), dp(10), dp(12), dp(10));
+        advToggle.setPadding(dp(14), dp(12), dp(14), dp(12));
         android.graphics.drawable.GradientDrawable advBg = new android.graphics.drawable.GradientDrawable();
         advBg.setColor(0xff19191c);
         advBg.setCornerRadius(dp(12));
-        advBg.setStroke(Math.max(1, dp(0.75f)), LINE);
+        advBg.setStroke(Math.max(1, dp(0.75f)), 0xff2c2c32);
         advToggle.setBackground(advBg);
         LinearLayout.LayoutParams atp = new LinearLayout.LayoutParams(-1, -2);
-        atp.topMargin = dp(12);
+        atp.topMargin = dp(14);
         listBox.addView(advToggle, atp);
 
         LinearLayout advBox = new LinearLayout(this);
         advBox.setOrientation(LinearLayout.VERTICAL);
         advBox.setVisibility(View.GONE);
-        advBox.setPadding(0, dp(6), 0, 0);
-        for (int idx : advIndices) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.topMargin = dp(3);
-            advBox.addView(boxes[idx], lp);
+        advBox.setPadding(0, dp(4), 0, 0);
+
+        addCompatSectionHeader(advBox, "DIAGNOSTICS", 8);
+        LinearLayout diagCard = makeCompatCard(0xff19191c, 0xff26262a);
+        populateCard.accept(diagCard, new int[] {1, 2, 11});
+        advBox.addView(diagCard);
+
+        addCompatSectionHeader(advBox, "EXPERIMENTAL DRIVER FLAGS · CAUTION", 12);
+        LinearLayout expCard = makeCompatCard(0xff19191c, 0xff26262a);
+        populateCard.accept(expCard, new int[] {7, 8, 9, 10});
+        advBox.addView(expCard);
+
+        if (showOptionalShims) {
+            addCompatSectionHeader(advBox, "OPTIONAL GPU SHIMS", 12);
+            LinearLayout shimCard = makeCompatCard(0xff19191c, 0xff26262a);
+            populateCard.accept(shimCard, new int[] {3, 4, 5, 6, 0});
+            advBox.addView(shimCard);
         }
+
         listBox.addView(advBox);
 
         advToggle.setOnClickListener(v -> {
@@ -2769,32 +3014,10 @@ public class MainActivity extends Activity {
             advToggle.setText((open ? "▾  " : "▸  ") + advBaseTitle);
         });
 
-        cbDisableAll.setOnCheckedChangeListener((btn, isChecked) -> {
-            disableAllLogs[0] = isChecked;
-            for (int logIdx : new int[] {1, 2, 11, 12}) {
-                android.widget.CheckBox logCb = boxes[logIdx];
-                if (logCb == null) {
-                    continue;
-                }
-                if (isChecked) {
-                    checked[logIdx] = false;
-                    logCb.setChecked(false);
-                    logCb.setEnabled(false);
-                    logCb.setAlpha(0.55f);
-                    logCb.setText(labels[logIdx] + " [Logs OFF]");
-                } else {
-                    logCb.setEnabled(true);
-                    logCb.setAlpha(1.0f);
-                    logCb.setText(labels[logIdx]);
-                }
-            }
-        });
-
         ScrollView scroll = new ScrollView(this);
         scroll.setScrollbarFadingEnabled(false);
         scroll.addView(listBox);
 
-        // Wrap scroll + bottom hairline divider so checkboxes never look awkwardly clipped above buttons
         LinearLayout dialogBody = new LinearLayout(this);
         dialogBody.setOrientation(LinearLayout.VERTICAL);
         dialogBody.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -2855,11 +3078,11 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNeutralButton(affectedKgsl ? "Reset & re-lock" : "Reset (all off)", (d, w) -> {
-                    CompatConfig.resetDefaults(this);
+                    CompatConfig.exitDevMode(this);
                     showSettings();
                     Toast.makeText(this, affectedKgsl
-                            ? "Optional toggles reset (Developer Mode closed, required KGSL protections locked ON)"
-                            : "Defaults restored (all off)", Toast.LENGTH_SHORT).show();
+                            ? "All options reset — Developer Mode closed and required #92 KGSL protections locked ON."
+                            : "Defaults restored (all optional flags off).", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -2884,7 +3107,7 @@ public class MainActivity extends Activity {
                                 + "and Vanilla 0.1.7 fallback on affected Snapdragon GPUs.\n\n"
                                 + "Disabling these protections can cause an immediate Android kernel freeze and full device reboot. "
                                 + "Use this ONLY for Issue #92 A/B diagnostic testing.\n\n"
-                                + "You can re-lock everything at any time with \"Re-lock\" or \"Auto for GPU\".")
+                                + "Exiting Developer Mode (or tapping \"Reset & re-lock\" / \"Auto for GPU\") restores every option to safe defaults and re-locks all 4 guards ON.")
                         .setPositiveButton("Unlock Developer Mode", (d, w) -> {
                             CompatConfig.Config cur = CompatConfig.load(this).copy();
                             cur.devUnlockGuards = true;
@@ -2898,45 +3121,43 @@ public class MainActivity extends Activity {
             }
         });
         autoBtn.setOnClickListener(v -> {
-            GpuCheck.Result r = GpuCheck.dir(this).isDirectory() ? GpuCheck.last(this) : null;
-            boolean sys = GpuCheck.systemDriver(this);
-            boolean compat = r != null && r.pass && r.nosparse && !sys;
-            CompatConfig.Config auto = CompatConfig.Config.recommendedForGpu(r != null && r.pass, r != null && r.nosparse, sys);
-            CompatConfig.save(this, auto);
+            boolean compat = CompatConfig.isAffectedKgslGpu(this);
+            CompatConfig.exitDevMode(this);
             CompatConfig.markGpuPromptHandled(this);
             dialog.dismiss();
             showSettings();
+            GpuCheck.Result r = GpuCheck.dir(this).isDirectory() ? GpuCheck.last(this) : null;
             String gpuName = (r != null && r.gpu != null && !r.gpu.isEmpty()) ? r.gpu
                     : (r != null && r.driver != null && !r.driver.isEmpty()) ? r.driver : "this GPU";
             Toast.makeText(this, compat
                     ? "Auto-selected fast setup-safe Snapdragon preset for " + gpuName
-                            + " (required protections locked ON, trace/O_SYNC OFF)"
+                            + " (4 required protections locked ON, all optional flags OFF)"
                     : "Auto-selected stock defaults (all off) for " + gpuName, Toast.LENGTH_LONG).show();
         });
     }
 
-    private void showCompat26OptionInfo(android.widget.CheckBox cb, String title, int which, boolean[] checked) {
+    private void showCompat26OptionInfo(android.widget.CompoundButton btn, String title, int which, boolean[] checked) {
         String msg = compat26OptionDescription(which)
-                + "\n\nIf you are not sure what this setting does, leave it OFF.";
-        new AlertDialog.Builder(this)
+                + "\n\nIf you are not sure what this setting does, leave it at its default.";
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(msg)
-                .setPositiveButton("OK (keep ON)", null)
-                .setNegativeButton("Turn OFF", (d, w) -> {
-                    checked[which] = false;
-                    if (cb != null) {
-                        cb.setChecked(false);
-                    }
-                })
-                .show();
+                .setPositiveButton("OK", null);
+        if (btn != null && btn.isEnabled() && checked[which] && which != 12) {
+            b.setNegativeButton("Turn OFF", (d, w) -> {
+                checked[which] = false;
+                btn.setChecked(false);
+            });
+        }
+        b.show();
     }
 
     private static String compat26OptionDescription(int which) {
         switch (which) {
             case 0:
                 return "What it does: Completely disables all GPU shims, traces, and overrides so iOS 26 launches exactly like stock 0.1.7.\n\n"
-                        + "When to enable it: You want to test stock behavior without losing your saved checkbox selections.\n\n"
-                        + "When to leave it OFF: Normal use when all other boxes are already off, or when you want to use specific compatibility fixes below.";
+                        + "When to enable it: Only in Developer Mode when testing stock behavior.\n\n"
+                        + "When to leave it OFF: Normal daily use (locked OFF on affected Snapdragon GPUs).";
             case 1:
                 return "What it does: Logs GPU submits and KGSL calls to kgsl-trace.txt (sampled after 200 commands unless verbose logging is on; written with O_SYNC only when Crash-safe O_SYNC logging is also enabled).\n\n"
                         + "When to enable it: Your phone hard-reboots during iOS 26 boot or use and you need a trace log to share.\n\n"
@@ -2947,20 +3168,20 @@ public class MainActivity extends Activity {
                         + "When to leave it OFF: Normal daily use when your device is not rebooting (synchronous flash writes slow down heavy logging and submits).";
             case 3:
                 return "What it does: Copies multi-VMA host-pointer GPU imports through a HOST_CACHED 3-way byte-merged shadow buffer (with zero-lock fast path when no buffers are bounced).\n\n"
-                        + "When to enable it: Your Snapdragon/Adreno device crashes or reboots inside KGSL during host-memory imports (Issue #92).\n\n"
-                        + "When to leave it OFF: iOS 26 already boots and runs without GPU kernel panics.";
+                        + "When to enable it: Locked ON automatically on affected Snapdragon/Adreno GPUs (Issue #92).\n\n"
+                        + "When to leave it OFF: Non-affected GPUs where iOS 26 runs without KGSL kernel panics.";
             case 4:
                 return "What it does: Issues a batched KGSL cache sync (IOCTL_KGSL_GPUOBJ_SYNC) on tracked host-imported buffers before GPU submits and after fence/semaphore completion.\n\n"
-                        + "When to enable it: You see graphics corruption or KGSL crashes on Snapdragon devices that Multi-VMA bounce alone did not fix.\n\n"
-                        + "When to leave it OFF: You want maximum speed without LD_PRELOAD, or your device does not have KGSL cache corruption.";
+                        + "When to enable it: Locked ON automatically on affected Snapdragon/Adreno GPUs (Issue #92).\n\n"
+                        + "When to leave it OFF: Non-affected GPUs without KGSL cache corruption.";
             case 5:
                 return "What it does: Hides sparse binding and host_image_copy Vulkan features from the guest GPU driver (init-time only, zero runtime overhead).\n\n"
-                        + "When to enable it: Your Turnip/KGSL driver crashes when iOS 26 tries to use sparse or host_image_copy operations.\n\n"
-                        + "When to leave it OFF: iOS 26 boots cleanly without Vulkan feature errors.";
+                        + "When to enable it: Locked ON automatically on affected Snapdragon/Adreno GPUs (Issue #92).\n\n"
+                        + "When to leave it OFF: Non-affected GPUs that support full host-memory sparse binding.";
             case 6:
                 return "What it does: Serializes concurrent Vulkan queue submits from the guest (without stalling fence- or timeline-semaphore-synchronized submits).\n\n"
-                        + "When to enable it: Your GPU driver hangs or reboots under bursty parallel submits.\n\n"
-                        + "When to leave it OFF: iOS 26 already runs stably without submit-related hangs.";
+                        + "When to enable it: Locked ON automatically on affected Snapdragon/Adreno GPUs (Issue #92).\n\n"
+                        + "When to leave it OFF: Non-affected GPUs without submit-related hangs.";
             case 7:
                 return "What it does: Disables lazy IOSurface reparking (REIMS_VGPU_LAZY_MAPPINGS=lists) and maps guest surface pages eagerly.\n\n"
                         + "When to enable it: Only if your driver refuses lazy IOSurface imports during UI rendering.\n\n"
@@ -2984,7 +3205,7 @@ public class MainActivity extends Activity {
             case 12:
                 return "What it does: Pre-creates log files and fsyncs the parent directory (F2FS-safe) before launching QEMU, and automatically archives surviving logs (kgsl-trace.txt, serial.txt, qemu-stderr.txt, app.txt) into Settings > Logs on next startup if the device hard-reboots.\n\n"
                         + "When to enable it: Recommended ON as a safety setting (negligible overhead; essential for Issue #92 reboot tests).\n\n"
-                        + "When to leave it OFF: Automatically turned OFF when \"Force disable ALL logging\" is enabled.";
+                        + "When to leave it OFF: Automatically turned OFF when \"Disable all logging\" is enabled.";
             default:
                 return "What it does: Changes an advanced iOS 26 GPU compatibility option.\n\n"
                         + "When to enable it: Only when troubleshooting a specific iOS 26 GPU crash.\n\n"
@@ -2993,19 +3214,18 @@ public class MainActivity extends Activity {
     }
 
     private void showCompat26HelpDialog() {
-        String help = "All 12 options default to OFF (stock 0.1.7 behavior).\n\n"
-                + "• Auto for GPU: Checks your last GPU test result and selects either the fast setup-safe Snapdragon preset "
-                + "(Multi-VMA bounce, batched KGSL cache sync, Compat feature guard, Submit throttle — with Crash trace, "
-                + "O_SYNC logging, and Disable lazy IOSurface reparking kept OFF for speed and stability) or stock defaults.\n\n"
-                + "• KGSL crash trace: Writes GPU submits and KGSL calls to kgsl-trace.txt (uses O_SYNC only when Crash-safe O_SYNC logging is also ON). Turn ON only when diagnosing a hard reboot.\n\n"
-                + "• Crash-safe O_SYNC logging: Flushes serial/stderr/app/trace logs immediately during compat runs so the last lines survive a reboot. Keep OFF for daily speed.\n\n"
-                + "• Multi-VMA host-import bounce: Uses HOST_CACHED 3-way byte-merged shadow memory for multi-VMA host pointers (zero-lock fast path when unused).\n\n"
-                + "• KGSL cache sync: Batches cache syncs on host-imported BOs before submit and after GPU completion. Turn OFF if you want to skip LD_PRELOAD completely.\n\n"
-                + "• Compat feature guard: Hides sparse binding & host_image_copy extensions at init time (zero runtime cost).\n\n"
-                + "• Submit throttle: Serializes concurrent Vulkan submits without stalling semaphore- or fence-synced frames.\n\n"
-                + "• Disable lazy IOSurface reparking: WARNING — leave OFF during iOS 26 setup / DataMigration and normal use! Turning it ON can exhaust Android's 65,530 memory mapping limit and stop QEMU.\n\n"
-                + "• Opt-in toggles (Bounce ALL, Dedicated import thread, Turnip safe debug, Verbose engine logs): Diagnostic/experimental only — keep OFF unless troubleshooting a specific crash.\n\n"
-                + "Performance tip: For faster iOS 26 UI and app launches, use Auto for GPU, switch iOS 26's menu to Screen: 2x (faster), and use Save and close once iOS finishes its first-boot indexing (~15 min).";
+        String help = "On affected Snapdragon/KGSL GPUs (Issue #92), the 4 required freeze protections "
+                + "(Multi-VMA bounce, KGSL cache sync, Compat feature guard, and Submit throttle) are automatically "
+                + "enabled and locked ON, while Vanilla 0.1.7 fallback is locked OFF. All optional diagnostic and "
+                + "experimental flags default to OFF, and Keep & auto-archive crash logs defaults to ON.\n\n"
+                + "• Auto for GPU / Reset & re-lock: Exits Developer Mode, restores every optional flag to its safe default, "
+                + "and locks the 4 Issue #92 protections ON on affected Snapdragon GPUs (or all OFF on non-affected GPUs).\n\n"
+                + "• Logging & Crash Safety: Turn on \"Disable all logging\" to stop all runtime logs and hide the floating Terminal. "
+                + "Keep \"Keep & auto-archive crash logs\" ON for F2FS-safe reboot log recovery.\n\n"
+                + "• Diagnostics & Experimental: Optional tracing (KGSL trace, O_SYNC, verbose engine logs) and experimental driver flags — "
+                + "tap any row title for full details. Leave \"Disable lazy IOSurface reparking\" OFF during setup.\n\n"
+                + "• Developer Mode (7-tap title): Unlocks the 4 #92 guards and A/B test presets for isolation testing only. "
+                + "Exiting Developer Mode restores all defaults and re-locks the 4 guards ON.";
         new AlertDialog.Builder(this)
                 .setTitle("About GPU compatibility settings")
                 .setMessage(help)

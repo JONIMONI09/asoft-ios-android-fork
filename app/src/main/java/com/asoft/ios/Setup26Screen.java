@@ -232,27 +232,29 @@ final class Setup26Screen {
      * Upstream Issue #92), inform the user in native dialog style and auto-save the selected compat preset.
      */
     private void maybePromptKnownKgslGpu(GpuCheck.Result r) {
-        if (r == null || !r.pass || !r.nosparse || GpuCheck.systemDriver(a) || !CompatConfig.needsGpuPrompt(a)) {
+        if (r == null || !r.pass || !r.nosparse || r.system || GpuCheck.systemDriver(a) || !CompatConfig.needsGpuPrompt(a)) {
             return;
         }
         if (a.isFinishing() || a.isDestroyed()) {
             return;
         }
         new android.app.AlertDialog.Builder(a)
-                .setTitle("Known GPU compatibility issue (#92)")
-                .setMessage("This Snapdragon GPU runs iOS 26 in compatibility mode (no host-memory sparse binding), "
-                        + "which can cause freezes or device reboots during setup or boot.\n\n"
-                        + "Do you want to enable the recommended setup-safe mitigations (keeps crash trace and O_SYNC "
-                        + "off for full speed, and keeps lazy IOSurface reparking on), or enable crash trace only?")
-                .setPositiveButton("Recommended (fast)", (d, w) -> {
-                    CompatConfig.save(a, CompatConfig.Config.recommendedForKnownKgslBug());
+                .setTitle("Issue #92 GPU protection active")
+                .setMessage("This Snapdragon GPU runs iOS 26 in compatibility mode (no host-memory sparse binding).\n\n"
+                        + "The four required Issue #92 freeze protections are automatically enabled and locked ON for safety "
+                        + "(with crash trace and O_SYNC logging kept OFF for full speed).\n\n"
+                        + "You can also turn on extra KGSL crash tracing if you are debugging a freeze.")
+                .setPositiveButton("OK (recommended)", (d, w) -> {
+                    CompatConfig.exitDevMode(a);
                     CompatConfig.markGpuPromptHandled(a);
                 })
-                .setNeutralButton("Trace only", (d, w) -> {
-                    CompatConfig.save(a, CompatConfig.Config.traceOnly());
+                .setNeutralButton("Also enable crash trace", (d, w) -> {
+                    CompatConfig.Config cfg = CompatConfig.Config.recommendedForKnownKgslBug();
+                    cfg.kgslTrace = true;
+                    cfg.syncLogging = true;
+                    CompatConfig.save(a, cfg);
                     CompatConfig.markGpuPromptHandled(a);
                 })
-                .setNegativeButton("Keep defaults", (d, w) -> CompatConfig.markGpuPromptHandled(a))
                 .show();
     }
 

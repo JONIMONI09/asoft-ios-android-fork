@@ -124,6 +124,15 @@ final class CompatConfig {
             return (pass && nosparse && !systemDriver) ? recommendedForKnownKgslBug() : safeDefaults();
         }
 
+        /**
+         * Restores every Developer Mode / diagnostic / experimental flag to its safe default,
+         * clears {@code devUnlockGuards}, re-enables {@code keepCrashLogs}, and strictly locks
+         * the four required Issue #92 KGSL protections ON when {@code affectedKgsl} is true.
+         */
+        static Config exitDevMode(boolean affectedKgsl) {
+            return enforceRequired(safeDefaults(), affectedKgsl);
+        }
+
         Config copy() {
             Config c = new Config();
             c.vanillaFallback = vanillaFallback;
@@ -154,6 +163,25 @@ final class CompatConfig {
     }
 
     /**
+     * True when the device has at least one recorded GPU check result (either from the persisted
+     * {@link GpuPass} or from the {@code gpucheck/} directory).
+     */
+    static boolean hasGpuCheckResult(Context c) {
+        if (c == null) {
+            return false;
+        }
+        try {
+            GpuPass gpu = GpuCheck.forStart(c);
+            if (gpu != null && gpu.any) {
+                return true;
+            }
+            return GpuCheck.dir(c).isDirectory() && GpuCheck.last(c) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * True when the device's GPU check identified a Snapdragon/KGSL GPU running Turnip compatibility
      * mode (affected by Upstream Issue #92 kernel freezes when host-pointer mitigations are disabled).
      */
@@ -161,12 +189,16 @@ final class CompatConfig {
         if (c == null) {
             return false;
         }
-        GpuPass gpu = GpuCheck.forStart(c);
-        if (gpu != null && gpu.any) {
-            return gpu.noSparse && !gpu.system;
+        try {
+            GpuPass gpu = GpuCheck.forStart(c);
+            if (gpu != null && gpu.any) {
+                return gpu.noSparse && !gpu.system;
+            }
+            GpuCheck.Result r = GpuCheck.dir(c).isDirectory() ? GpuCheck.last(c) : null;
+            return r != null && r.pass && r.nosparse && !r.system && !GpuCheck.systemDriver(c);
+        } catch (Throwable ignored) {
+            return false;
         }
-        GpuCheck.Result r = GpuCheck.dir(c).isDirectory() ? GpuCheck.last(c) : null;
-        return r != null && r.pass && r.nosparse && !GpuCheck.systemDriver(c);
     }
 
     /**
@@ -256,8 +288,19 @@ final class CompatConfig {
                 .commit();
     }
 
+    /**
+     * Atomically exits Developer Mode, restores every diagnostic/experimental/logging flag to its
+     * safe default, and enforces the four required Issue #92 KGSL protections ON on affected GPUs.
+     */
+    static Config exitDevMode(Context c) {
+        boolean affected = isAffectedKgslGpu(c);
+        Config safe = Config.exitDevMode(affected);
+        save(c, safe);
+        return safe;
+    }
+
     static void resetDefaults(Context c) {
-        save(c, Config.safeDefaults());
+        exitDevMode(c);
     }
 
     static boolean needsGpuPrompt(Context c) {

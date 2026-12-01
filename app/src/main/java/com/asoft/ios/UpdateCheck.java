@@ -69,8 +69,9 @@ final class UpdateCheck {
     }
 
     private static volatile Notice latest;
-    private static long lastAsked;
-    private static volatile boolean checking;
+    private static volatile long lastAsked;
+    private static final java.util.concurrent.atomic.AtomicBoolean CHECKING =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private UpdateCheck() {
     }
@@ -309,7 +310,7 @@ final class UpdateCheck {
             return;
         }
         long now = SystemClock.elapsedRealtime();
-        if (!enabled(c) || checking || (lastAsked != 0 && now - lastAsked < BG_MIN_GAP_MS)) {
+        if (!enabled(c) || CHECKING.get() || (lastAsked != 0 && now - lastAsked < BG_MIN_GAP_MS)) {
             return;
         }
         runCheck(c.getApplicationContext(), null, null, null);
@@ -318,7 +319,7 @@ final class UpdateCheck {
     /** Asks GitHub in the background when it is time to, then runs @done on the screen's thread. */
     static void check(Activity a, Runnable done) {
         long now = SystemClock.elapsedRealtime();
-        if (!enabled(a) || checking || (lastAsked != 0 && now - lastAsked < EVERY_MS)) {
+        if (!enabled(a) || CHECKING.get() || (lastAsked != 0 && now - lastAsked < EVERY_MS)) {
             return;
         }
         String testBody = testFile(a, "update-test-notice");
@@ -326,7 +327,9 @@ final class UpdateCheck {
     }
 
     private static void runCheck(Context c, Activity a, Runnable done, String testBody) {
-        checking = true;
+        if (!CHECKING.compareAndSet(false, true)) {
+            return;
+        }
         lastAsked = SystemClock.elapsedRealtime();
         String version = version(c);
         boolean forkChannel = useForkChannel(c);
@@ -349,7 +352,7 @@ final class UpdateCheck {
                 ok = false;
                 lastAsked = 0;      // retry on next app open instead of silencing
             } finally {
-                checking = false;
+                CHECKING.set(false);
             }
             // the project's list of tested phones rides on this check: its schedule, its switch (WorksReport.fetchList: once a day)
             WorksReport.fetchList(c, version);
