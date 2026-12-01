@@ -229,6 +229,10 @@
     - **Smoother, Truthful Update Animations (`MainActivity.UpdateProgressSheet`):** Cancelled overlapping progress animators for stutter-free interpolation, added a gentle pulse animation on the active verification step (`●`), spring-pop (`OvershootInterpolator`) green checkmarks (`✓`), slide-up + fade entrance on the verification summary card, and animator cleanup on dialog dismiss.
     - **Crash / Power-Off Durable Update Recovery (`ApkUpdater`, `MainActivity`):** Added `fos.getFD().sync()` before finalizing `update.apk` (preventing F2FS zero-filled extents after sudden power loss), deferred `clearPendingDownload()` until after `saveReadyUpdate()` commits, added automatic crash-recovery in `verifyReadyUpdateOnDisk()` when power was lost during final verification, and eliminated duplicate 110 MB startup hashing via single-pass `clearStaleCache()`.
     - **Structured Dark-Card "What's New" Dialog (`MainActivity.showWhatsNewDialog`):** Parses release notes into a header subtitle + individual dark-card bullet rows with blue accent dots, subtle dividers, staggered fade-in, and styled in-sheet **`Got it`** and **`Hide future updates`** footer buttons.
+29. **Progressive Update Step Reveal, Blue Breathing Dot Animation & Consistent Green Dots Everywhere (`MainActivity.java`, `ApkUpdater.java`):**
+    - **Progressive Reveal (`UpdateProgressSheet`):** Future update steps stay hidden until the previous step completes, sliding and fading in sequentially; shortened download header status to `"Downloading release APK…"` with single-line ellipsize so it never wraps next to the MB/% counter.
+    - **Blue Breathing Animation & Green Completed Dots Everywhere (`MainActivity`):** Active steps, the update header indicator, and OS `Starting…` dots animate with a smooth blue breathing animation (`#0a84ff`, scale + alpha `AccelerateDecelerateInterpolator`). Completed steps, the ready update header, verification summary `[OK]` lines, selected Update channel, and OS `Ready` / `Running` home cards all consistently display crisp green dots (`#30d158`).
+
 
 
 

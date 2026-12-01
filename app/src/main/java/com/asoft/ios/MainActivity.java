@@ -905,10 +905,10 @@ public class MainActivity extends Activity {
             col.addView(s);
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
             TextView chk = new TextView(this);
-            chk.setText(current == which ? "✓" : "");
-            chk.setTextSize(16);
+            chk.setText(current == which ? "●" : "");
+            chk.setTextSize(14);
             chk.setTypeface(Typeface.DEFAULT_BOLD);
-            chk.setTextColor(0xff0a84ff);
+            chk.setTextColor(0xff30d158);
             r.addView(chk);
             r.setOnClickListener(v -> {
                 boolean switchingStream = which != 2 && current != 2 && which != current;
@@ -1248,16 +1248,46 @@ public class MainActivity extends Activity {
         }, "apk-updater-check").start();
     }
 
-    /** AAA dark-card update progress & truthful verification sheet with smooth real-time animations. */
+    /** AAA dark-card update progress & truthful verification sheet with progressive reveal and blue breathing dot animation. */
     private final class UpdateProgressSheet {
         final AlertDialog dialog;
         final android.widget.ProgressBar bar;
+        final View headerDot;
         final TextView tvStatus, tvBytes, tvSummary;
-        final TextView[] stepIcons = new TextView[4];
+        final LinearLayout[] stepRows = new LinearLayout[4];
+        final View[] stepDots = new View[4];
+        final boolean[] stepDone = new boolean[4];
         final TextView[] stepLabels = new TextView[4];
         final LinearLayout actionRow;
         final TextView btnPrimary, btnSecondary;
         int currentProgress = 0;
+
+        private android.animation.ObjectAnimator progressAnim;
+        private android.animation.ObjectAnimator headerBreatheAnim;
+        private android.animation.ObjectAnimator stepBreatheAnim;
+        private int breathingIndex = -1;
+
+        private android.graphics.drawable.GradientDrawable makeStatusDot(int fillColor, int ringColor) {
+            android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+            d.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            d.setColor(fillColor);
+            if (ringColor != 0) {
+                d.setStroke(dp(2), ringColor);
+            }
+            return d;
+        }
+
+        private android.animation.ObjectAnimator createBreathingAnimator(View target) {
+            android.animation.PropertyValuesHolder sx = android.animation.PropertyValuesHolder.ofFloat("scaleX", 0.72f, 1.28f);
+            android.animation.PropertyValuesHolder sy = android.animation.PropertyValuesHolder.ofFloat("scaleY", 0.72f, 1.28f);
+            android.animation.PropertyValuesHolder a = android.animation.PropertyValuesHolder.ofFloat("alpha", 0.40f, 1.0f);
+            android.animation.ObjectAnimator anim = android.animation.ObjectAnimator.ofPropertyValuesHolder(target, sx, sy, a);
+            anim.setDuration(900);
+            anim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            anim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            anim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            return anim;
+        }
 
         UpdateProgressSheet(String tag, String assetName, boolean allowStop) {
             LinearLayout root = new LinearLayout(MainActivity.this);
@@ -1284,11 +1314,24 @@ public class MainActivity extends Activity {
 
             LinearLayout progHead = new LinearLayout(MainActivity.this);
             progHead.setOrientation(LinearLayout.HORIZONTAL);
+            progHead.setGravity(Gravity.CENTER_VERTICAL);
+
+            headerDot = new View(MainActivity.this);
+            headerDot.setBackground(makeStatusDot(0xff0a84ff, 0x440a84ff));
+            LinearLayout.LayoutParams hdlp = new LinearLayout.LayoutParams(dp(9), dp(9));
+            hdlp.rightMargin = dp(8);
+            progHead.addView(headerDot, hdlp);
+            headerBreatheAnim = createBreathingAnimator(headerDot);
+            headerBreatheAnim.start();
+
             tvStatus = new TextView(MainActivity.this);
             tvStatus.setText("Preparing…");
             tvStatus.setTextSize(13);
             tvStatus.setTypeface(Typeface.DEFAULT_BOLD);
             tvStatus.setTextColor(0xff8cc4ff);
+            tvStatus.setSingleLine(true);
+            tvStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tvStatus.setPadding(0, 0, dp(8), 0);
             progHead.addView(tvStatus, new LinearLayout.LayoutParams(0, -2, 1f));
 
             tvBytes = new TextView(MainActivity.this);
@@ -1308,7 +1351,7 @@ public class MainActivity extends Activity {
             progCard.addView(bar, blp);
             root.addView(progCard);
 
-            // 4 Truthful Verification Steps Card
+            // 4 Truthful Verification Steps Card — revealed progressively ONLY as each prior step finishes
             LinearLayout stepsCard = makeCompatCard(0xff19191c, 0xff26262a);
             stepsCard.setPadding(dp(14), dp(10), dp(14), dp(10));
             String[] names = {
@@ -1321,24 +1364,25 @@ public class MainActivity extends Activity {
                 LinearLayout row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(5), 0, dp(5));
+                row.setPadding(0, dp(6), 0, dp(6));
+                row.setVisibility(View.GONE);
 
-                TextView icon = new TextView(MainActivity.this);
-                icon.setText("○");
-                icon.setTextSize(14);
-                icon.setTypeface(Typeface.DEFAULT_BOLD);
-                icon.setTextColor(0xff636366);
-                icon.setGravity(Gravity.CENTER);
-                row.addView(icon, new LinearLayout.LayoutParams(dp(24), -2));
+                LinearLayout dotBox = new LinearLayout(MainActivity.this);
+                dotBox.setGravity(Gravity.CENTER);
+                View dot = new View(MainActivity.this);
+                dot.setBackground(makeStatusDot(0xff0a84ff, 0x440a84ff));
+                dotBox.addView(dot, new LinearLayout.LayoutParams(dp(9), dp(9)));
+                row.addView(dotBox, new LinearLayout.LayoutParams(dp(24), dp(20)));
 
                 TextView lbl = new TextView(MainActivity.this);
                 lbl.setText(names[i]);
                 lbl.setTextSize(13);
-                lbl.setTextColor(0xff8e8e93);
+                lbl.setTextColor(0xfff5f5f7);
                 row.addView(lbl, new LinearLayout.LayoutParams(0, -2, 1f));
 
                 stepsCard.addView(row);
-                stepIcons[i] = icon;
+                stepRows[i] = row;
+                stepDots[i] = dot;
                 stepLabels[i] = lbl;
             }
             LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(-1, -2);
@@ -1396,40 +1440,55 @@ public class MainActivity extends Activity {
             dialog.setOnDismissListener(d -> stopAnimators());
         }
 
-        private android.animation.ObjectAnimator progressAnim;
-        private android.animation.ObjectAnimator pulseAnim;
-        private int pulsingIndex = -1;
-
         private void stopAnimators() {
             if (progressAnim != null) {
                 progressAnim.cancel();
                 progressAnim = null;
             }
-            stopPulse();
+            if (headerBreatheAnim != null) {
+                headerBreatheAnim.cancel();
+                headerBreatheAnim = null;
+            }
+            stopStepBreathing();
         }
 
-        private void stopPulse() {
-            if (pulseAnim != null) {
-                pulseAnim.cancel();
-                pulseAnim = null;
+        private void stopStepBreathing() {
+            if (stepBreatheAnim != null) {
+                stepBreatheAnim.cancel();
+                stepBreatheAnim = null;
             }
-            if (pulsingIndex >= 0 && pulsingIndex < stepIcons.length) {
-                stepIcons[pulsingIndex].setAlpha(1f);
+            if (breathingIndex >= 0 && breathingIndex < stepDots.length) {
+                stepDots[breathingIndex].setScaleX(1f);
+                stepDots[breathingIndex].setScaleY(1f);
+                stepDots[breathingIndex].setAlpha(1f);
             }
-            pulsingIndex = -1;
+            breathingIndex = -1;
         }
 
-        private void startPulse(int idx) {
-            if (pulsingIndex == idx && pulseAnim != null && pulseAnim.isRunning()) {
+        private void startStepBreathing(int idx) {
+            if (breathingIndex == idx && stepBreatheAnim != null && stepBreatheAnim.isRunning()) {
                 return;
             }
-            stopPulse();
-            pulsingIndex = idx;
-            pulseAnim = android.animation.ObjectAnimator.ofFloat(stepIcons[idx], "alpha", 1f, 0.35f);
-            pulseAnim.setDuration(650);
-            pulseAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
-            pulseAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-            pulseAnim.start();
+            stopStepBreathing();
+            breathingIndex = idx;
+            stepDots[idx].setBackground(makeStatusDot(0xff0a84ff, 0x440a84ff));
+            stepBreatheAnim = createBreathingAnimator(stepDots[idx]);
+            stepBreatheAnim.start();
+        }
+
+        private void revealRow(int idx) {
+            LinearLayout row = stepRows[idx];
+            if (row.getVisibility() != View.VISIBLE) {
+                row.setVisibility(View.VISIBLE);
+                row.setAlpha(0f);
+                row.setTranslationY(dp(6));
+                row.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setDuration(220)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                        .start();
+            }
         }
 
         void animateProgress(int targetPermille) {
@@ -1448,11 +1507,12 @@ public class MainActivity extends Activity {
             currentProgress = clamped;
         }
 
-        private void popIcon(TextView icon) {
-            icon.setScaleX(0.45f);
-            icon.setScaleY(0.45f);
-            icon.setAlpha(0.2f);
-            icon.animate()
+        private void popGreenDot(View dot) {
+            dot.setBackground(makeStatusDot(0xff30d158, 0x3330d158));
+            dot.setScaleX(0.45f);
+            dot.setScaleY(0.45f);
+            dot.setAlpha(0.3f);
+            dot.animate()
                     .scaleX(1f)
                     .scaleY(1f)
                     .alpha(1f)
@@ -1466,24 +1526,28 @@ public class MainActivity extends Activity {
                 tvStatus.setText(detail);
             }
             if (stage >= 4) {
-                stopPulse();
+                stopStepBreathing();
+                if (headerBreatheAnim != null) {
+                    headerBreatheAnim.cancel();
+                    headerBreatheAnim = null;
+                }
+                popGreenDot(headerDot);
             }
             for (int i = 0; i < 4; i++) {
                 if (i < stage) {
-                    if (pulsingIndex == i) {
-                        stopPulse();
+                    revealRow(i);
+                    if (breathingIndex == i) {
+                        stopStepBreathing();
                     }
-                    if (!"✓".equals(stepIcons[i].getText().toString())) {
-                        stepIcons[i].setText("✓");
-                        stepIcons[i].setTextColor(0xff30d158);
+                    if (!stepDone[i]) {
+                        stepDone[i] = true;
                         stepLabels[i].setTextColor(0xffe8f5ec);
-                        popIcon(stepIcons[i]);
+                        popGreenDot(stepDots[i]);
                     }
                 } else if (i == stage && stage < 4) {
-                    stepIcons[i].setText("●");
-                    stepIcons[i].setTextColor(0xff0a84ff);
+                    revealRow(i);
                     stepLabels[i].setTextColor(0xfff5f5f7);
-                    startPulse(i);
+                    startStepBreathing(i);
                 }
             }
             if (stage == ApkUpdater.STAGE_READY) {
@@ -1493,9 +1557,40 @@ public class MainActivity extends Activity {
             }
         }
 
+        private CharSequence formatSummaryWithDots(String raw) {
+            android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+            String[] lines = raw.split("\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                if (i > 0) sb.append('\n');
+                String line = lines[i];
+                int dotColor = 0;
+                String rest = null;
+                if (line.startsWith("[OK] ")) {
+                    dotColor = 0xff30d158;
+                    rest = line.substring(5);
+                } else if (line.startsWith("[WARN] ")) {
+                    dotColor = 0xffff9f0a;
+                    rest = line.substring(7);
+                } else if (line.startsWith("[FAIL] ")) {
+                    dotColor = 0xffff453a;
+                    rest = line.substring(7);
+                }
+                if (rest != null) {
+                    int start = sb.length();
+                    sb.append("● ");
+                    sb.setSpan(new android.text.style.ForegroundColorSpan(dotColor),
+                            start, start + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.append(rest);
+                } else {
+                    sb.append(line);
+                }
+            }
+            return sb;
+        }
+
         void showVerifiedReady(String tag, ApkUpdater.VerifyResult res, Runnable onInstall, Runnable onLater) {
             setStage(ApkUpdater.STAGE_READY, res.allGreen() ? "Verified & ready to install" : "Verification check");
-            tvSummary.setText(res.summaryLines(tag));
+            tvSummary.setText(formatSummaryWithDots(res.summaryLines(tag)));
             tvSummary.setAlpha(0f);
             tvSummary.setTranslationY(dp(8));
             tvSummary.setVisibility(View.VISIBLE);
@@ -2909,9 +3004,31 @@ public class MainActivity extends Activity {
     /** The panel's line: @how colours its dot (none for a system that is not there). */
     private void state(Panel c, int how, String s) {
         c.status.setText(s);
-        c.status.setTextColor(how == RUNNING ? GREEN : how == STARTING ? ORANGE : DIM);
+        c.status.setTextColor(how == RUNNING ? GREEN : how == STARTING ? 0xff8cc4ff : DIM);
         c.dot.setVisibility(how == OFF ? View.GONE : View.VISIBLE);
-        c.dot.setBackground(round(how == RUNNING ? GREEN : how == STARTING ? ORANGE : 0xff48484a, 4));
+        int dotColor = (how == RUNNING || how == READY) ? GREEN : how == STARTING ? 0xff0a84ff : 0xff48484a;
+        c.dot.setBackground(round(dotColor, 4));
+        Object tag = c.dot.getTag();
+        if (how == STARTING) {
+            if (!(tag instanceof android.animation.ObjectAnimator) || !((android.animation.ObjectAnimator) tag).isRunning()) {
+                android.animation.PropertyValuesHolder sx = android.animation.PropertyValuesHolder.ofFloat("scaleX", 0.72f, 1.28f);
+                android.animation.PropertyValuesHolder sy = android.animation.PropertyValuesHolder.ofFloat("scaleY", 0.72f, 1.28f);
+                android.animation.PropertyValuesHolder a = android.animation.PropertyValuesHolder.ofFloat("alpha", 0.40f, 1.0f);
+                android.animation.ObjectAnimator anim = android.animation.ObjectAnimator.ofPropertyValuesHolder(c.dot, sx, sy, a);
+                anim.setDuration(900);
+                anim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+                anim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+                anim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+                anim.start();
+                c.dot.setTag(anim);
+            }
+        } else if (tag instanceof android.animation.ObjectAnimator) {
+            ((android.animation.ObjectAnimator) tag).cancel();
+            c.dot.setTag(null);
+            c.dot.setScaleX(1f);
+            c.dot.setScaleY(1f);
+            c.dot.setAlpha(1f);
+        }
     }
 
     private static void detail(Panel c, String s) {

@@ -656,7 +656,7 @@ final class ApkUpdater {
 
         // Step 1: Fresh download with real-time progress + streaming SHA-256
         if (stageCb != null) {
-            stageCb.onStage(STAGE_DOWNLOADING, "Downloading " + asset.assetName + "…");
+            stageCb.onStage(STAGE_DOWNLOADING, "Downloading release APK…");
         }
         savePendingDownload(c, asset);
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
