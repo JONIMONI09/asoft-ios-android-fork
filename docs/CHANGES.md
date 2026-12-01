@@ -238,6 +238,11 @@
 31. **Streamlined Updates Menu with Active Branch Display, Submenus & `?` Guide (`MainActivity.java`):**
     - Slimmed the top-level **Updates** dialog (`showUpdateDialog()`) to show the active channel & branch (`Branch: work-ci-branch` / `Branch: main` with green status dot and `Change ›`), primary action (`Check & download now` or `Install downloaded update`), `View What's New`, `More update options ›`, and a `?` Help Guide button (`showUpdatesHelpDialog()`).
     - Moved channel selection (`showUpdateChannelDialog()`) and extra preferences (`showUpdateOptionsDialog()`: `Show What's New after updates` toggle, `Open GitHub releases`, and cached APK deletion) into clean dark-card submenus with Back navigation.
+32. **Minimal Spinner-While-Loading Update Sheet, Animated Green Checkmark Completion & Stale Banner Fix (`MainActivity.java`, `UpdateCheck.java`):**
+    - **Zero-Clutter Loading State (`UpdateProgressSheet`):** Removed the duplicate step-list card while downloading/verifying; shows only a sleek dark Progress Card with a native blue circular loading spinner, single-line status, live MB/% readout, and smooth progress bar.
+    - **Animated Green Checkmark Completion (`UpdateProgressSheet`):** Only once 100% finished & verified (`STAGE_READY`), swaps the spinner into a spring-animated green circular checkmark badge (`✓`), turns the progress bar green, and slides in the verification summary card with bold green **`✓`** checkmarks for every passed check.
+    - **Stale Banner Sync (`UpdateCheck.noteLatestTag`):** Syncs `UpdateCheck.latest` and `cached_tag` immediately whenever `ApkUpdater.fetchLatest()` discovers a newer build so the top home banner always reflects the exact latest release tag.
+
 
 
 
