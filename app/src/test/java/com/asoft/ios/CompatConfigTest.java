@@ -258,6 +258,14 @@ public class CompatConfigTest {
         noLogs.disableAllLogging = true;
         CompatConfig.enforceRequired(noLogs, true);
         assertFalse(noLogs.keepCrashLogs);
+
+        // Stock 0.1.7 Dev preset disables ICD wrapper and LD_PRELOAD completely
+        CompatConfig.Config stock017 = CompatConfig.Config.issue92Stock017();
+        CompatConfig.enforceRequired(stock017, true);
+        assertTrue(stock017.devUnlockGuards);
+        assertTrue(stock017.vanillaFallback);
+        assertFalse(CompatConfig.shouldUseIcdShim(true, false, stock017));
+        assertTrue(CompatConfig.envAdditions(true, false, stock017, nativeLib, links, run, null).isEmpty());
     }
 
     @Test
