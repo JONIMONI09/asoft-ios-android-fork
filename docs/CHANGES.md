@@ -255,6 +255,10 @@
 36. **Dark-Card Grouped `Log Archive` UI Redesign (`LogsActivity.java`):**
     - Upgraded `showArchiveDialog()` to match ASoftware's dark tonal card style (`#19191c` cards, `#26262a` hairlines, rounded dark search/date inputs, sleek `Today` / `Clear` pills, live item count badge, and `?` Archive Guide).
     - Added quick category filter pills (`All` · `Reboots` · `Crashes` · `Previous`) and grouped reboot bundles (`REBOOT YYYYMMDD-HHMMSS`) & crash records into clean tonal cards with colored status dots and short filenames.
+37. **Show Only Existing Logs & Matching `No logs available` Empty-State Card (`LogsActivity.java`):**
+    - Stopped showing missing/deleted `app.txt` (which previously caused `ENOENT (No such file or directory)` after tapping **Delete all logs**). `LogsActivity` now lists only log files and sections that actually exist on disk.
+    - When no logs, crash records, or archives exist, displays the same sleek dark empty-state card as the Logging-OFF state, adapted to **`No logs available`**, and guards `APP_LOG` viewing against missing files.
+
 
 
 
