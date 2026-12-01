@@ -115,7 +115,9 @@ final class AppExit {
             any |= now.containsKey(w);
         }
         if (!any) {
-            f.delete();
+            if (f.delete()) {
+                AppLog.fsyncDir(f.getParentFile());
+            }
             return;
         }
         Properties p = new Properties();
@@ -132,7 +134,9 @@ final class AppExit {
             tmp.delete();
             return;
         }
-        tmp.renameTo(f);
+        if (tmp.renameTo(f)) {
+            AppLog.fsyncDir(f.getParentFile());
+        }
     }
 
     private static Properties load(File f) {
@@ -223,11 +227,15 @@ final class AppExit {
         return sawOemGameHook;
     }
 
+    static void onStart(Application a) {
+        onStart(a, null);
+    }
+
     /**
      * The main process starts (AsoftApp): the handler goes in, the marker a process before left is read (and
      * removed, before anything of this process writes its own), and its end is looked into off the main thread.
      */
-    static void onStart(Application a) {
+    static void onStart(Application a, AppLog.RebootArchive rebootArchive) {
         Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             try {
@@ -259,7 +267,9 @@ final class AppExit {
         });
         File f = marker(a);
         Properties old = f.isFile() ? load(f) : null;
-        f.delete();
+        if (f.delete()) {
+            AppLog.fsyncDir(f.getParentFile());
+        }
         if (CompatConfig.liveDisableAllLogging) {
             return;
         }
@@ -271,7 +281,7 @@ final class AppExit {
         Properties left = old;
         Thread t = new Thread(() -> {
             try {
-                check(a, left, logEnd);
+                check(a, left, logEnd, rebootArchive);
                 testRecords(a);
             } catch (RuntimeException e) {
                 AppLog.note(a, "app exit check: " + e);
@@ -398,9 +408,9 @@ final class AppExit {
 
     /**
      * Looks into the end of the process before: @old its marker (null when it ended with nothing going on),
-     * @logEnd where its part of the app's log ends.
+     * @logEnd where its part of the app's log ends, @rebootArchive if reboot-watch.txt survived a hard reboot.
      */
-    private static void check(Context c, Properties old, long logEnd) {
+    private static void check(Context c, Properties old, long logEnd, AppLog.RebootArchive rebootArchive) {
         SharedPreferences p = prefs(c);
         int handled = p.getInt("handled.pid", -1);
         long seen = p.getLong("exits.seen", -1), newest = Math.max(0, seen);
@@ -415,29 +425,40 @@ final class AppExit {
             newest = Math.max(newest, x.time);
         }
         String activity = old == null ? null : activity(old);
+        boolean recordedReboot = false;
         if (activity != null && oldPid != handled) {
             boolean updated = !String.valueOf(versionCode(c)).equals(old.getProperty("version"));
             if (forMarker != null && CrashText.memoryKill(forMarker.reason, forMarker.status) && old.getProperty("helper") != null) {
                 Helper.noteMemoryKill(c);
             }
-            // a marker from before the phone's last start: it was switched off or restarted (or its battery ran
-            // out) while something went on, which is not the app's end unless Android kept one for that process
+            // a marker from before the phone's last start: the device restarted unexpectedly (kernel panic /
+            // GPU freeze / SoC watchdog / sudden power loss) while something was running.
             long bootMs = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime();
             boolean restarted = number(old.getProperty("saved"), Long.MAX_VALUE) < bootMs;
             if (updated) {
                 AppLog.note(c, "app exit: the app was updated while " + activity + ": no record");
             } else if (restarted && (forMarker == null || Build.VERSION.SDK_INT < 30)) {
-                AppLog.note(c, "app exit: the phone restarted while " + activity + ": no record");
+                recordDeviceReboot(c, old, rebootArchive, logEnd);
+                recordedReboot = true;
             } else if (Build.VERSION.SDK_INT < 30) {
                 record(c, old, null, CrashText.EXIT_NOT_KEPT, logEnd);
             } else if (forMarker == null) {
-                record(c, old, null, CrashText.EXIT_UNKNOWN, logEnd);
+                if (rebootArchive != null) {
+                    recordDeviceReboot(c, old, rebootArchive, logEnd);
+                    recordedReboot = true;
+                } else {
+                    record(c, old, null, CrashText.EXIT_UNKNOWN, logEnd);
+                }
             } else if (CrashText.exitWeight(forMarker.reason, forMarker.description) >= 0) {
                 record(c, old, forMarker, forMarker.reason, logEnd);
             } else {
                 AppLog.note(c, "app exit: " + CrashText.exitName(forMarker.reason) + " (" + forMarker.description + ") while "
                         + activity + ": the user's, no record");
             }
+        }
+        // Fallback: if going-on.txt was lost on F2FS during a hard reboot, reboot-watch.txt still caught it
+        if (!recordedReboot && rebootArchive != null) {
+            recordDeviceReboot(c, old, rebootArchive, logEnd);
         }
         // crashes and ANRs with nothing going on, since the last look (none the first time: older ones are another version's)
         if (seen >= 0) {
@@ -448,6 +469,114 @@ final class AppExit {
             }
         }
         p.edit().putLong("exits.seen", newest).apply();
+    }
+
+    /** Pure diagnostic helper: explains why an unexpected device reboot occurred based on surviving config & stderr. */
+    static String diagnoseRebootCause(String config, String stderrFatal, String archiveName, int copiedFiles) {
+        StringBuilder sb = new StringBuilder();
+        String cfg = config == null ? "" : config;
+        if (cfg.contains("vanilla fallback")) {
+            sb.append("Likely GPU/KGSL kernel freeze or SoC watchdog reboot while running Stock 0.1.7 (all #92 protections disabled)");
+        } else if (cfg.contains("devUnlock=on")) {
+            sb.append("Likely GPU/KGSL kernel freeze or SoC watchdog reboot in Developer Mode (#92 guards unlocked)");
+        } else if (cfg.contains("gpu compat #92")) {
+            sb.append("Likely GPU/KGSL kernel freeze or SoC watchdog reboot during iOS 26 compatibility mode");
+        } else {
+            sb.append("Sudden device restart (kernel panic, GPU/SoC watchdog freeze, or power loss)");
+        }
+        if (stderrFatal != null && !stderrFatal.trim().isEmpty()) {
+            sb.append("; last QEMU error: ").append(stderrFatal.trim());
+        }
+        if (archiveName != null && !archiveName.isEmpty() && copiedFiles > 0) {
+            sb.append(". Surviving logs archived in ").append(archiveName).append(" (").append(copiedFiles).append(" file(s))");
+        }
+        return sb.toString();
+    }
+
+    private static File pickLog(AppLog.RebootArchive archive, File runDir, String name) {
+        if (archive != null && archive.dir != null) {
+            File f = new File(archive.dir, name);
+            if (f.isFile() && f.length() > 0) {
+                return f;
+            }
+        }
+        File r = new File(runDir, name);
+        return (r.isFile() && r.length() > 0) ? r : null;
+    }
+
+    /** Writes an unseen CrashReport record after a hard device reboot / kernel freeze so RecordNotice alerts the user. */
+    private static void recordDeviceReboot(Context c, Properties old, AppLog.RebootArchive archive, long logEnd) {
+        String activity = old != null ? activity(old) : null;
+        if (activity == null || activity.isEmpty()) {
+            activity = "iOS 26 was running";
+        }
+        File run = Guest.runDir(c);
+        File stderrFile = pickLog(archive, run, "qemu-stderr.txt");
+        String stderrFatal = null;
+        if (stderrFile != null) {
+            List<String> ev = CrashReport.stderrEvidence(stderrFile);
+            for (int i = ev.size() - 1; i >= 0; i--) {
+                String line = ev.get(i);
+                if (line != null && !line.startsWith("---") && !line.trim().isEmpty()
+                        && (line.contains("VK_ERROR") || line.contains("panic") || line.contains("SIG")
+                                || line.contains("abort") || line.contains("fatal") || line.contains("error"))) {
+                    stderrFatal = line.length() > 120 ? line.substring(0, 120) + "…" : line;
+                    break;
+                }
+            }
+        }
+        String cause = diagnoseRebootCause(
+                archive != null ? archive.config : "",
+                stderrFatal,
+                archive != null ? archive.name : null,
+                archive != null ? archive.copied : 0);
+        String summary = CrashText.appExitSummary(CrashText.EXIT_DEVICE_REBOOT, 0, cause, activity);
+
+        LinkedHashMap<String, String> h = new LinkedHashMap<>();
+        h.put("os", "0");
+        h.put("guest", "The app");
+        h.put("what", summary);
+        h.put("cause", cause);
+        h.put("crash", "yes");
+        h.put("reason", CrashText.exitName(CrashText.EXIT_DEVICE_REBOOT));
+        h.put("ended", "before " + date(System.currentTimeMillis()) + " (device restarted)");
+        h.put("while", activity);
+        if (archive != null && !archive.started.isEmpty()) {
+            h.put("run started", archive.started);
+        }
+        if (archive != null && !archive.config.isEmpty()) {
+            h.put("gpu config", archive.config);
+        }
+        if (archive != null && archive.copied > 0) {
+            h.put("reboot archive", archive.name + " (" + archive.copied + " file(s))");
+        }
+        h.put("app", CrashReport.appVersion(c));
+        h.put("phone", CrashReport.phone());
+        h.put("memory now", CrashReport.memInfo());
+        h.put("free space", CrashReport.freeSpace(c));
+
+        LinkedHashMap<String, List<String>> s = new LinkedHashMap<>();
+        File kgslTrace = pickLog(archive, run, CompatConfig.TRACE_FILE);
+        if (kgslTrace != null) {
+            s.put("KGSL shim trace", CrashReport.tail(kgslTrace, 120));
+        }
+        if (stderrFile != null) {
+            s.put("the guest's QEMU stderr", CrashReport.stderrEvidence(stderrFile));
+        }
+        File serialFile = pickLog(archive, run, "serial.txt");
+        if (serialFile != null) {
+            s.put("the guest's console (serial.txt)", CrashReport.tail(serialFile, 100));
+        }
+        File uiFreeze = new File(run, FreezeWatchdog.FILE_NAME);
+        if (uiFreeze.isFile()) {
+            s.put("UI freeze snapshot", CrashReport.tail(uiFreeze, 80));
+        }
+        long logAt = old == null ? -1 : logAt(old);
+        s.put("app log of that run", CrashReport.appLog(c, logAt, logEnd, 150));
+
+        String id = CrashReport.write(c, CrashReport.APP, "reboot-" + oldPidOf(old),
+                System.currentTimeMillis(), h, s, "last-app-exit.txt", true);
+        AppLog.note(c, "app exit (device reboot): " + summary + " — " + cause + (id == null ? "" : " (record " + id + ")"));
     }
 
     private static String date(long ms) {

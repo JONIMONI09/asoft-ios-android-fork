@@ -249,6 +249,10 @@
 34. **Developer Mode `Stock 0.1.7` Preset & Active Start Verification (`CompatConfig.java`, `MainActivity.java`, `CompatConfigTest.java`):**
     - Added `CompatConfig.Config.issue92Stock017()` and a **`Stock 0.1.7`** preset button in Developer Mode (`showCompat26Dialog()`), allowing clean shim-free / `LD_PRELOAD`-free stock 0.1.7 testing alongside `4 OFF`, `FeatGuard`, and `Multi-VMA`.
     - Added live `"Active at next start: ..."` readout and running-iOS restart warning inside the Developer Mode card and preset save toasts.
+35. **Unexpected Device Reboot / Kernel Freeze Crash Record & Home Notice (`AppExit.java`, `AppLog.java`, `AsoftApp.java`, `CrashText.java`, `CrashTextTest.java`):**
+    - Fixed the root cause where a sudden device freeze/hard reboot while iOS was running produced **no** crash record and **no** home-screen notice (`AppExit.check()` previously logged `"no record"` whenever `restarted && forMarker == null`).
+    - Added `CrashText.EXIT_DEVICE_REBOOT (-3)`, returned `AppLog.RebootArchive` metadata from `AppLog.archiveRebootLogsIfDirty()`, added `AppLog.fsyncDir()` to `AppExit.save()`, and wrote a full unseen `CrashReport` record (`recordDeviceReboot()`) with diagnosed cause (GPU/KGSL freeze, Stock 0.1.7 / Dev Mode, last fatal QEMU stderr line, and preserved `reboot-*` archive folder) plus attached surviving logs so `RecordNotice` immediately alerts the user on next app launch.
+
 
 
 

@@ -375,6 +375,14 @@ public class CrashTextTest {
         assertEquals("Android did not say why", CrashText.exitWords(CrashText.EXIT_UNKNOWN, 0, null));
         assertEquals("LOW_MEMORY (3)", CrashText.exitName(CrashText.EXIT_LOW_MEMORY));
         assertEquals("not kept (-2)", CrashText.exitName(CrashText.EXIT_NOT_KEPT));
+        assertEquals("device reboot (-3)", CrashText.exitName(CrashText.EXIT_DEVICE_REBOOT));
+        assertEquals("The device restarted unexpectedly while iOS 26 was running",
+                CrashText.appExitSummary(CrashText.EXIT_DEVICE_REBOOT, 0, null, "iOS 26 was running"));
+        assertTrue(CrashText.exitWords(CrashText.EXIT_DEVICE_REBOOT, 0, null).contains("restarted unexpectedly"));
+        assertTrue(AppExit.diagnoseRebootCause("gpu compat #92: vanilla fallback, devUnlock=on", null, "reboot-20261201-120000", 4)
+                .contains("Stock 0.1.7"));
+        assertTrue(AppExit.diagnoseRebootCause("gpu compat #92: devUnlock=on", "VK_ERROR_DEVICE_LOST", "reboot-20261201-120000", 2)
+                .contains("VK_ERROR_DEVICE_LOST"));
         assertEquals("reason (99)", CrashText.exitName(99));
     }
 

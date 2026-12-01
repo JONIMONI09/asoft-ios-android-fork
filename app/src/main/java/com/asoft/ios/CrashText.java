@@ -244,6 +244,8 @@ final class CrashText {
             EXIT_OTHER = 13, EXIT_FREEZER = 14, EXIT_PACKAGE_STATE_CHANGE = 15, EXIT_PACKAGE_UPDATED = 16;
     /** No exit reason at all: Android 10 keeps none for apps. */
     static final int EXIT_NOT_KEPT = -2;
+    /** The device itself restarted unexpectedly (kernel panic / GPU freeze / SoC watchdog / power loss). */
+    static final int EXIT_DEVICE_REBOOT = -3;
 
     /**
      * Whether an end of the app during a helper job counts as a memory kill (the next try takes a smaller helper VM):
@@ -260,8 +262,11 @@ final class CrashText {
 
     /** "LOW_MEMORY (3)", for the record. */
     static String exitName(int reason) {
-        return (reason >= 0 && reason < EXIT_NAMES.length ? EXIT_NAMES[reason] : reason == EXIT_NOT_KEPT ? "not kept" : "reason")
-                + " (" + reason + ")";
+        String label = reason >= 0 && reason < EXIT_NAMES.length ? EXIT_NAMES[reason]
+                : reason == EXIT_NOT_KEPT ? "not kept"
+                : reason == EXIT_DEVICE_REBOOT ? "device reboot"
+                : "reason";
+        return label + " (" + reason + ")";
     }
 
     /**
@@ -356,6 +361,10 @@ final class CrashText {
                 return "Android closed it" +(blank(description) ? "" : " (" + cap(description, 120) + ")");
             case EXIT_NOT_KEPT:
                 return "Android 10 does not tell apps why";
+            case EXIT_DEVICE_REBOOT:
+                return blank(description)
+                        ? "the device restarted unexpectedly (kernel panic, GPU freeze, or sudden power loss)"
+                        : cap(description, 260);
             default:
                 return "Android did not say why";
         }
@@ -367,6 +376,9 @@ final class CrashText {
      */
     static String appExitSummary(int reason, int status, String description, String activity) {
         String during = blank(activity) ? "" : " while " + activity.trim();
+        if (reason == EXIT_DEVICE_REBOOT) {
+            return "The device restarted unexpectedly" + during;
+        }
         if (reason == EXIT_CRASH || reason == EXIT_CRASH_NATIVE) {
             return "The app crashed" + during + ": " + exitWords(reason, status, description);
         }
