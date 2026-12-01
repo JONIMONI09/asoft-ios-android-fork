@@ -2820,26 +2820,43 @@ final class Guest {
                 // vresearch has no power key: system_powerdown reaches nothing there (no powerdown notifier in
                 // hw/arm/vresearch.c), and the guest has no launchctl/reboot/halt for its own shutdown. So, as the PC
                 // launcher does (Qmp.SerialSync): the guest's sync on its root shell, then QEMU stops and quits (its
-                // own caches flushed). Open apps close without their own save, as a pulled battery would.
+                // own caches flushed). Fast timeouts (4 s to answer, 12 s total) prevent 45 s stalls if the guest
+                // shell is frozen or still booting.
                 try (GuestConsole con = new GuestConsole(consoleSocket(c))) {
-                    String r = con.run("sync", 45_000, 45_000);
-                    synced = r == null ? "no answer from the guest's shell in 45 s" : null;
+                    String r = con.run("sync", 4_000, 12_000);
+                    synced = r == null ? "no answer from the guest's shell in 4 s" : null;
                 }
                 long syncMs = System.currentTimeMillis() - t0;
+                boolean stopped = false;
                 if (q != null) {
-                    q.call("{\"execute\":\"stop\"}", 10000);
-                    q.call("{\"execute\":\"quit\"}", 10000);
+                    stopped = q.call("{\"execute\":\"stop\"}", 8000) != null;
+                    q.call("{\"execute\":\"quit\"}", 2000);
                 }
-                for (int i = 0; i < 300 && Render.alive(p); i++) {
+                // QMP stop has already paused vCPUs and flushed all qcow2 L2/refcount tables.
+                // iOS 26's QEMU (reims) often hangs in GPU teardown after quit; wait briefly (2.5 s)
+                // instead of 30 s, then SIGKILL cleanly so Turning iOS off completes in seconds.
+                for (int i = 0; i < 25 && Render.alive(p); i++) {
                     try {
                         Thread.sleep(100);
                     } catch (InterruptedException e) {
                         break;
                     }
                 }
+                boolean forced = false;
+                if (Render.alive(p) && stopped) {
+                    Render.forceKill(p);
+                    forced = true;
+                    for (int i = 0; i < 15 && Render.alive(p); i++) {
+                        try {
+                            Thread.sleep(50);
+                        } catch (InterruptedException e) {
+                            break;
+                        }
+                    }
+                }
                 clean = !Render.alive(p);
                 AppLog.note(c, "turn off: " + (synced == null ? "guest synced in " + syncMs + " ms" : synced)
-                        + (clean ? ", QEMU quit" : ", QEMU did not quit"));
+                        + (clean ? (forced ? ", QEMU flushed & force-closed" : ", QEMU quit") : ", QEMU did not quit"));
             } else if (q != null && q.call("{\"execute\":\"system_powerdown\"}", 10000) != null) {
                 for (int i = 0; i < 600 && Render.alive(p); i++) {
                     try {
@@ -2884,7 +2901,7 @@ final class Guest {
         return saving.get();
     }
 
-    /** stop(), and wait (at most 30 s) until QEMU has gone and let go of the user disk. */
+    /** stop(), and wait until QEMU has gone and let go of the user disk. */
     static void stopAndWait() {
         int p = pid;
         appEnds(p);
@@ -2896,12 +2913,14 @@ final class Guest {
             }
             end26(q, p);
         }
-        Render.terminate(p);
-        for (int i = 0; i < 300 && Render.alive(p); i++) {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                break;
+        if (Render.alive(p)) {
+            Render.terminate(p);
+            for (int i = 0; i < 100 && Render.alive(p); i++) {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    break;
+                }
             }
         }
         boolean ended = !Render.alive(p);
@@ -2916,7 +2935,7 @@ final class Guest {
      * never finishes once the vCPUs stop). A bare SIGKILL loses what qcow2 keeps in QEMU's memory
      * (the user disk's L2 and refcount tables): the next boot found iOS's Data volume corrupted
      * (2026-11-05). So QMP stop first, which pauses the vCPUs and flushes every disk, then quit,
-     * SIGKILL last. Up to ~20 s: not on the UI thread.
+     * SIGKILL last. Not on the UI thread.
      */
     /** iOS 26's ends in progress (end26 on its thread): a start waits for them. */
     private static final java.util.concurrent.atomic.AtomicInteger ending26 = new java.util.concurrent.atomic.AtomicInteger();
@@ -2937,10 +2956,10 @@ final class Guest {
             if (c != null) {
                 logDiskStats(c, q);
             }
-            asked = q.call("{\"execute\":\"stop\"}", 15000) != null;
-            q.call("{\"execute\":\"quit\"}", 3000);
+            asked = q.call("{\"execute\":\"stop\"}", 8000) != null;
+            q.call("{\"execute\":\"quit\"}", 2000);
         }
-        for (int i = 0; i < 50 && Render.alive(p); i++) {
+        for (int i = 0; i < 20 && Render.alive(p); i++) {
             try {
                 Thread.sleep(100);
             } catch (InterruptedException e) {

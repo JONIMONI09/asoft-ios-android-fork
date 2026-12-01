@@ -232,6 +232,10 @@
 29. **Progressive Update Step Reveal, Blue Breathing Dot Animation & Consistent Green Dots Everywhere (`MainActivity.java`, `ApkUpdater.java`):**
     - **Progressive Reveal (`UpdateProgressSheet`):** Future update steps stay hidden until the previous step completes, sliding and fading in sequentially; shortened download header status to `"Downloading release APK…"` with single-line ellipsize so it never wraps next to the MB/% counter.
     - **Blue Breathing Animation & Green Completed Dots Everywhere (`MainActivity`):** Active steps, the update header indicator, and OS `Starting…` dots animate with a smooth blue breathing animation (`#0a84ff`, scale + alpha `AccelerateDecelerateInterpolator`). Completed steps, the ready update header, verification summary `[OK]` lines, selected Update channel, and OS `Ready` / `Running` home cards all consistently display crisp green dots (`#30d158`).
+30. **Fast, Disk-Safe "Turning iOS off" Shutdown (`Guest.java`):**
+    - Tightened iOS 26 `GuestConsole.run("sync", ...)` timeouts from `45 s / 45 s` to `4 s` answer / `12 s` total (falling back cleanly to `setDirty(true)` if the guest shell is unresponsive or still booting).
+    - Replaced the 30-second post-`quit` dead wait (plus duplicate 30-second `stopAndWait()` fallback) when `reims` hangs in GPU teardown after QMP `stop` has already flushed all qcow2 L2/refcount tables: waits `2.5 s` for clean exit, then force-closes QEMU cleanly (`~2–5 s` total instead of `36–90 s`), and skips redundant `Render.terminate()` loops in `stopAndWait()` when QEMU is already gone.
+
 
 
 
