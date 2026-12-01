@@ -186,7 +186,7 @@ public class LogsActivity extends Activity {
         return it.key.startsWith("reboot:") || it.key.startsWith("last-") || it.key.startsWith("setup:");
     }
 
-    private void switchRow(LinearLayout group, String title, String sub, boolean checked, boolean enabled,
+    private android.widget.Switch switchRow(LinearLayout group, String title, String sub, boolean checked, boolean enabled,
                            android.widget.CompoundButton.OnCheckedChangeListener listener) {
         if (group.getChildCount() > 0) {
             View line = new View(this);
@@ -220,6 +220,7 @@ public class LogsActivity extends Activity {
         }
         r.addView(sw, new LinearLayout.LayoutParams(-2, -2));
         group.addView(r);
+        return sw;
     }
 
     private void showManageLogging() {
@@ -255,7 +256,7 @@ public class LogsActivity extends Activity {
         mHead.setTypeface(MEDIUM);
         mHead.setPadding(dp(18), dp(18), dp(18), dp(8));
         LinearLayout masterGroup = group(0);
-        switchRow(masterGroup, "Enable logging",
+        final android.widget.Switch swMaster = switchRow(masterGroup, "Enable logging",
                 loggingOff ? "All runtime logs, Live Terminal & crash checks are OFF"
                         : "Turn OFF to silence all logs, crash checks & Live Terminal",
                 !loggingOff, true, (btn, isChecked) -> {
@@ -271,42 +272,42 @@ public class LogsActivity extends Activity {
         wHead.setTypeface(MEDIUM);
         wHead.setPadding(dp(18), dp(22), dp(18), dp(8));
         LinearLayout whatGroup = group(0);
-        switchRow(whatGroup, "Keep & auto-archive crash logs",
+        final android.widget.Switch swKeepCrash = switchRow(whatGroup, "Keep & auto-archive crash logs",
                 "F2FS-safe log flush & automatic reboot log archiving",
                 !loggingOff && compat.keepCrashLogs, !loggingOff, (btn, isChecked) -> {
                     CompatConfig.Config c2 = CompatConfig.load(this).copy();
                     c2.keepCrashLogs = isChecked;
                     CompatConfig.save(this, c2);
                 });
-        switchRow(whatGroup, "QEMU debug log",
+        final android.widget.Switch swQemuLog = switchRow(whatGroup, "QEMU debug log",
                 "Records QEMU guest errors & unimplemented ops to qemu.log (next start)",
                 !loggingOff && !perf.disableQemuLog, !loggingOff, (btn, isChecked) -> {
                     PerfConfig p2 = PerfConfig.load(this);
                     p2.disableQemuLog = !isChecked;
                     PerfConfig.save(this, p2);
                 });
-        switchRow(whatGroup, "Tap & swipe latency logging",
+        final android.widget.Switch swTapTiming = switchRow(whatGroup, "Tap & swipe latency logging",
                 "Logs tap-to-frame response times & swipe FPS into app.txt (live)",
                 !loggingOff && perf.logInteractionTiming, !loggingOff, (btn, isChecked) -> {
                     PerfConfig p2 = PerfConfig.load(this);
                     p2.logInteractionTiming = isChecked;
                     PerfConfig.save(this, p2);
                 });
-        switchRow(whatGroup, "KGSL GPU crash trace",
+        final android.widget.Switch swKgslTrace = switchRow(whatGroup, "KGSL GPU crash trace",
                 "Logs Vulkan host imports & KGSL ioctls to kgsl-trace.txt (next start)",
                 !loggingOff && compat.kgslTrace, !loggingOff, (btn, isChecked) -> {
                     CompatConfig.Config c2 = CompatConfig.load(this).copy();
                     c2.kgslTrace = isChecked;
                     CompatConfig.save(this, c2);
                 });
-        switchRow(whatGroup, "Crash-safe O_SYNC logging",
+        final android.widget.Switch swSyncLog = switchRow(whatGroup, "Crash-safe O_SYNC logging",
                 "Flushes logs directly to storage so lines survive a hard reboot",
                 !loggingOff && compat.syncLogging, !loggingOff, (btn, isChecked) -> {
                     CompatConfig.Config c2 = CompatConfig.load(this).copy();
                     c2.syncLogging = isChecked;
                     CompatConfig.save(this, c2);
                 });
-        switchRow(whatGroup, "Verbose engine memory logs",
+        final android.widget.Switch swVerbose = switchRow(whatGroup, "Verbose engine memory logs",
                 "Detailed reims vGPU & metal2vulkan memory logs (large files)",
                 !loggingOff && compat.verboseEngineLogs, !loggingOff, (btn, isChecked) -> {
                     CompatConfig.Config c2 = CompatConfig.load(this).copy();
@@ -326,10 +327,23 @@ public class LogsActivity extends Activity {
         saveBg.setCornerRadius(dp(14));
         saveBtn.setBackground(saveBg);
         saveBtn.setOnClickListener(v -> {
-            CompatConfig.save(this, CompatConfig.load(this));
-            PerfConfig.save(this, PerfConfig.load(this));
+            CompatConfig.Config c2 = CompatConfig.load(this).copy();
+            c2.disableAllLogging = !swMaster.isChecked();
+            if (!c2.disableAllLogging) {
+                c2.keepCrashLogs = swKeepCrash.isChecked();
+                c2.kgslTrace = swKgslTrace.isChecked();
+                c2.syncLogging = swSyncLog.isChecked();
+                c2.verboseEngineLogs = swVerbose.isChecked();
+            }
+            CompatConfig.save(this, c2);
+            PerfConfig p2 = PerfConfig.load(this);
+            if (!c2.disableAllLogging) {
+                p2.disableQemuLog = !swQemuLog.isChecked();
+                p2.logInteractionTiming = swTapTiming.isChecked();
+            }
+            PerfConfig.save(this, p2);
             SettingsStore.saveAll(this);
-            Toast.makeText(this, "Settings saved (preserved across updates & device reboots)", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Settings saved & fsynced (preserved across updates & hard reboots)", Toast.LENGTH_SHORT).show();
         });
         LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(-1, -2);
         sblp.topMargin = dp(12);

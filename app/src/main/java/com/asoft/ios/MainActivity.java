@@ -3955,7 +3955,14 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Saved Run 3 (Multi-VMA Bounce only + KGSL trace & O_SYNC ON)." + restartHint, Toast.LENGTH_LONG).show();
             });
             pBtns[3].setOnClickListener(v -> {
-                CompatConfig.save(this, CompatConfig.Config.issue92Stock017());
+                CompatConfig.Config curLogs = CompatConfig.load(this);
+                CompatConfig.Config stock = CompatConfig.Config.issue92Stock017();
+                stock.disableAllLogging = curLogs.disableAllLogging;
+                stock.kgslTrace = curLogs.kgslTrace;
+                stock.syncLogging = curLogs.syncLogging;
+                stock.verboseEngineLogs = curLogs.verboseEngineLogs;
+                stock.keepCrashLogs = curLogs.keepCrashLogs;
+                CompatConfig.save(this, stock);
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showSettings();
                 Toast.makeText(this, "Saved Stock 0.1.7 (all shims & LD_PRELOAD disabled)." + restartHint, Toast.LENGTH_LONG).show();
