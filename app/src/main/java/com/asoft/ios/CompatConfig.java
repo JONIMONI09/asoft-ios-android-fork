@@ -303,6 +303,25 @@ final class CompatConfig {
         exitDevMode(c);
     }
 
+    static boolean isAllLoggingDisabled(Context c) {
+        if (c == null) {
+            return liveDisableAllLogging;
+        }
+        return load(c).disableAllLogging;
+    }
+
+    static void setAllLoggingDisabled(Context c, boolean disabled) {
+        if (c == null) {
+            return;
+        }
+        Config cfg = load(c).copy();
+        cfg.disableAllLogging = disabled;
+        if (!disabled) {
+            cfg.keepCrashLogs = true;
+        }
+        save(c, cfg);
+    }
+
     static boolean needsGpuPrompt(Context c) {
         if (c == null) {
             return false;

@@ -167,6 +167,54 @@ public class LogsActivity extends Activity {
 
     // -- the list
 
+    private static String canonicalKey(File f) {
+        if (f == null) {
+            return "";
+        }
+        try {
+            return f.getCanonicalPath();
+        } catch (Exception ignored) {
+            return f.getAbsolutePath();
+        }
+    }
+
+    private static boolean isArchiveItem(RunLogs.Item it) {
+        return it.key.startsWith("reboot:") || it.key.startsWith("last-") || it.key.startsWith("setup:");
+    }
+
+    private void switchRow(LinearLayout group, String title, String sub, boolean checked,
+                           android.widget.CompoundButton.OnCheckedChangeListener listener) {
+        if (group.getChildCount() > 0) {
+            View line = new View(this);
+            line.setBackgroundColor(LINE);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
+            lp.leftMargin = dp(18);
+            group.addView(line, lp);
+        }
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(18), dp(12), dp(14), dp(12));
+        r.setMinimumHeight(dp(56));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, 0, dp(10), 0);
+        r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        text(col, title, 15.5f, TEXT);
+        if (!sub.isEmpty()) {
+            TextView s = text(col, sub, 13, DIM);
+            s.setMaxLines(2);
+            s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            s.setPadding(0, dp(3), 0, 0);
+        }
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setChecked(checked);
+        sw.setMinHeight(dp(44));
+        sw.setOnCheckedChangeListener(listener);
+        r.addView(sw, new LinearLayout.LayoutParams(-2, -2));
+        group.addView(r);
+    }
+
     private void showList() {
         new Thread(() -> {
             List<CrashReport.Record> recs = new ArrayList<>();
@@ -177,87 +225,322 @@ public class LogsActivity extends Activity {
                 }
             }
             Set<String> unseen = CrashReport.unseen(this);
-            long appLog = new File(Guest.runDir(this), "app.txt").length();
+            File appLogFile = new File(Guest.runDir(this), "app.txt");
+            long appLog = appLogFile.length();
             GpuCheck.Result gpu = GpuCheck.dir(this).isDirectory() ? GpuCheck.last(this) : null;
             List<RunLogs.Item> running = RunLogs.all(this);
+            boolean loggingOff = CompatConfig.isAllLoggingDisabled(this);
             runOnUiThread(() -> {
                 if (!isDestroyed()) {
-                    list(recs, unseen, appLog, gpu, running);
+                    list(recs, unseen, appLogFile, appLog, gpu, running, loggingOff);
                 }
             });
         }, "logs-list").start();
     }
 
-    private void list(List<CrashReport.Record> recs, Set<String> unseen, long appLog, GpuCheck.Result gpu,
-                      List<RunLogs.Item> running) {
+    private void list(List<CrashReport.Record> recs, Set<String> unseen, File appLogFile, long appLog,
+                      GpuCheck.Result gpu, List<RunLogs.Item> running, boolean loggingOff) {
         box.removeAllViews();
         title("Logs");
-        TextView sub = text(box, "What the app kept when something went wrong, newest first, and the logs of the system that"
-                + " runs now: the guest's console and QEMU's own output, readable at any time, not only after a failure."
-                + " Nothing is sent by itself: Share and Report on GitHub show you the text first; paths inside the app are"
-                + " shortened and nothing personal is in it.", 13.5f, DIM);
+        TextView sub = text(box, "Manage logging, inspect live iOS/QEMU/App logs, export an offline Diagnostic Dossier, "
+                + "or search archived logs by date. Nothing is sent automatically.", 13.5f, DIM);
         sub.setPadding(0, dp(6), 0, dp(4));
-        LinearLayout dossierGroup = group(16);
-        row(dossierGroup, "Diagnostic Dossier (HTML)",
+
+        if (loggingOff) {
+            TextView offBanner = new TextView(this);
+            offBanner.setText("Logging is turned OFF — no live streams, crash records, or background log checks are active.");
+            offBanner.setTextSize(13);
+            offBanner.setTypeface(MEDIUM);
+            offBanner.setTextColor(0xffffe0a3);
+            offBanner.setPadding(dp(14), dp(11), dp(14), dp(11));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xff2a2010);
+            bg.setCornerRadius(dp(14));
+            bg.setStroke(Math.max(1, dp(0.75f)), 0xff6e4e18);
+            offBanner.setBackground(bg);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+            blp.topMargin = dp(12);
+            box.addView(offBanner, blp);
+        }
+
+        // Section 1: Dedicated Manage Logging area
+        TextView mh = text(box, "Manage Logging", 13, DIM);
+        mh.setTypeface(MEDIUM);
+        mh.setPadding(dp(18), dp(18), dp(18), dp(8));
+        LinearLayout manageGroup = group(0);
+        switchRow(manageGroup, "Enable logging",
+                loggingOff ? "Logging is OFF (Live Terminal & crash recording disabled)"
+                        : "Records iOS console, QEMU, App log, and crash reports",
+                !loggingOff, (btn, isChecked) -> {
+                    CompatConfig.setAllLoggingDisabled(this, !isChecked);
+                    Toast.makeText(this, isChecked
+                            ? "Logging enabled (applies immediately; QEMU/serial on next start)"
+                            : "All logging turned OFF (Live Terminal & crash recording disabled)",
+                            Toast.LENGTH_LONG).show();
+                    showList();
+                });
+        row(manageGroup, "Diagnostic Dossier (HTML)",
                 "Export interactive offline HTML report to Downloads (search, timeline & charts)",
                 "Export", v -> confirmHtmlExport());
-        row(dossierGroup, "Repair / Reset damaged logs",
-                "Recover or replace F2FS zero-filled (NUL) logs so fresh logs load cleanly",
-                "Repair", v -> repairLogsNow());
+        row(manageGroup, "Health check & repair logs",
+                "Scan active logs & reboot archives for F2FS NUL corruption or dead placeholders",
+                "Check", v -> repairLogsNow());
+        row(manageGroup, "Delete all logs",
+                "Remove all runtime logs, crash records, previous runs, and reboot archives",
+                "Delete", v -> confirmDeleteAllLogs());
+
+        // Deduplicate RunLogs by canonical path and separate active vs archived logs
+        java.util.Set<String> seenPaths = new java.util.HashSet<>();
+        seenPaths.add(canonicalKey(appLogFile)); // app.txt is already shown once under "The app's own logs"
+        List<RunLogs.Item> activeLogs = new ArrayList<>();
+        List<RunLogs.Item> archivedLogs = new ArrayList<>();
+        for (RunLogs.Item it : running) {
+            String ck = canonicalKey(it.file);
+            if (!ck.isEmpty() && !seenPaths.add(ck)) {
+                continue;
+            }
+            if (isArchiveItem(it)) {
+                archivedLogs.add(it);
+            } else {
+                activeLogs.add(it);
+            }
+        }
+
+        // Section 2: Recent Crash Records (up to 5 on main screen; all searchable in Archive)
+        final int maxMainRecs = 5;
         if (recs.isEmpty()) {
-            TextView none = text(box, "Nothing went wrong so far: no records.", 15, DIM);
-            none.setPadding(dp(4), dp(22), 0, 0);
+            TextView none = text(box, loggingOff
+                    ? "Logging is off — no crash records are being collected."
+                    : "Nothing went wrong so far: no crash records.", 14.5f, DIM);
+            none.setPadding(dp(4), dp(20), 0, 0);
         } else {
-            LinearLayout g = group(18);
-            for (CrashReport.Record r : recs) {
+            TextView rh = text(box, "Recent crash records", 13, DIM);
+            rh.setTypeface(MEDIUM);
+            rh.setPadding(dp(18), dp(24), dp(18), dp(8));
+            LinearLayout g = group(0);
+            int showCount = Math.min(recs.size(), maxMainRecs);
+            for (int i = 0; i < showCount; i++) {
+                CrashReport.Record r = recs.get(i);
                 String when = MainActivity.nice(r.time);
                 String head = (unseen.contains(r.id) ? "● " : "") + r.summary();
                 String cause = CrashText.shortCause(r.cause);
                 row(g, head, when + (cause.isEmpty() || r.summary().contains(cause) ? "" : "  ·  " + cause), "", v -> open(RECORD + r.id));
             }
         }
+
+        // Section 3: App's own logs (app.txt appears ONLY here — zero duplication)
         TextView h = text(box, "The app's own logs", 13, DIM);
         h.setTypeface(MEDIUM);
-        h.setPadding(dp(18), dp(28), dp(18), dp(10));
+        h.setPadding(dp(18), dp(24), dp(18), dp(8));
         LinearLayout g = group(0);
-        row(g, "App log", "What the app decided and why: starts, saves, setups", appLog > 0 ? size(appLog) : "empty", v -> open(APP_LOG));
+        row(g, "App log", "What the app decided and why: starts, saves, setups",
+                appLog > 0 ? size(appLog) : (loggingOff ? "off" : "empty"), v -> open(APP_LOG));
         if (gpu != null && gpu.ran) {
             row(g, "GPU check", gpu.summary, gpu.pass ? "passed" : "not passed", v -> open(GPU));
         }
-        if (!running.isEmpty()) {
-            TextView sh = text(box, "The system's logs", 13, DIM);
+
+        // Section 4: Active system logs (current session only, zero duplicates)
+        if (!activeLogs.isEmpty()) {
+            TextView sh = text(box, "Current session logs", 13, DIM);
             sh.setTypeface(MEDIUM);
-            sh.setPadding(dp(18), dp(28), dp(18), dp(10));
+            sh.setPadding(dp(18), dp(24), dp(18), dp(8));
             LinearLayout sg = group(0);
-            for (RunLogs.Item it : running) {
+            for (RunLogs.Item it : activeLogs) {
                 row(sg, it.title, it.meta, RunLogs.size(it.length()), v -> open(RUN + it.key));
             }
         }
-        if (!recs.isEmpty()) {
-            LinearLayout actions = new LinearLayout(this);
-            actions.setPadding(dp(4), dp(16), 0, 0);
-            box.addView(actions);
-            link(actions, "Delete all records", RED, v -> new AlertDialog.Builder(this)
-                    .setTitle("Delete all " + recs.size() + " records?")
-                    .setMessage("They cannot be shared or reported afterwards. The app's log and the GPU check stay.")
-                    .setPositiveButton("Delete all", (d, w) -> {
-                        CrashReport.deleteAll(this);
-                        showList();
-                    })
-                    .setNegativeButton("Cancel", null)
-                    .show());
+
+        // Section 5: Searchable Log Archive (Reboot archives, Previous runs, Setup slices, and all Crash records)
+        int archiveTotal = archivedLogs.size() + recs.size();
+        if (archiveTotal > 0) {
+            TextView ah = text(box, "Archive", 13, DIM);
+            ah.setTypeface(MEDIUM);
+            ah.setPadding(dp(18), dp(24), dp(18), dp(8));
+            LinearLayout ag = group(0);
+            row(ag, "Log Archive (search by date)",
+                    "Previous runs, hard-reboot bundles, setup slices & crash history",
+                    archiveTotal + (archiveTotal == 1 ? " item" : " items"),
+                    v -> showArchiveDialog(archivedLogs, recs));
         }
     }
 
+    private void confirmDeleteAllLogs() {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete all logs?")
+                .setMessage("This permanently removes all runtime logs, crash records, previous-run logs, setup slices, and reboot archives.")
+                .setPositiveButton("Delete all", (d, w) -> {
+                    Toast.makeText(this, "Deleting all logs…", Toast.LENGTH_SHORT).show();
+                    new Thread(() -> {
+                        int removed = AppLog.deleteAllLogs(this);
+                        runOnUiThread(() -> {
+                            if (!isDestroyed()) {
+                                Toast.makeText(this,
+                                        removed > 0 ? "Deleted " + removed + " log file(s) & record(s)"
+                                                : "No log files to delete",
+                                        Toast.LENGTH_LONG).show();
+                                showList();
+                            }
+                        });
+                    }, "logs-delete-all").start();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showArchiveDialog(List<RunLogs.Item> archivedLogs, List<CrashReport.Record> recs) {
+        final java.text.SimpleDateFormat dateFmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US);
+        final class ArchEntry {
+            final String title, sub, dateKey, searchBlob, openTarget, sizeLabel;
+            final long sortTime;
+
+            ArchEntry(String title, String sub, String dateKey, String searchBlob, String openTarget, String sizeLabel, long sortTime) {
+                this.title = title;
+                this.sub = sub;
+                this.dateKey = dateKey;
+                this.searchBlob = searchBlob.toLowerCase(java.util.Locale.ROOT);
+                this.openTarget = openTarget;
+                this.sizeLabel = sizeLabel;
+                this.sortTime = sortTime;
+            }
+        }
+        List<ArchEntry> all = new ArrayList<>();
+        for (RunLogs.Item it : archivedLogs) {
+            long mod = it.file.lastModified();
+            String dStr = mod > 0 ? dateFmt.format(new java.util.Date(mod)) : "";
+            all.add(new ArchEntry(
+                    it.title,
+                    (dStr.isEmpty() ? "" : dStr + " · ") + it.meta,
+                    dStr,
+                    it.title + " " + it.meta + " " + dStr + " " + it.key,
+                    RUN + it.key,
+                    RunLogs.size(it.length()),
+                    mod));
+        }
+        for (CrashReport.Record r : recs) {
+            String when = MainActivity.nice(r.time);
+            String cause = CrashText.shortCause(r.cause);
+            all.add(new ArchEntry(
+                    "Crash: " + r.summary(),
+                    when + (cause.isEmpty() ? "" : " · " + cause),
+                    r.time != null ? r.time : when,
+                    r.summary() + " " + cause + " " + r.time + " " + when,
+                    RECORD + r.id,
+                    "record",
+                    r.file != null ? r.file.lastModified() : 0L));
+        }
+        all.sort((a, b) -> Long.compare(b.sortTime, a.sortTime));
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(10), dp(16), dp(8));
+
+        android.widget.EditText etQuery = new android.widget.EditText(this);
+        etQuery.setHint("Search keyword (e.g. panic, reboot, serial)");
+        etQuery.setSingleLine(true);
+        etQuery.setTextSize(13.5f);
+        root.addView(etQuery);
+
+        LinearLayout dateRow = new LinearLayout(this);
+        dateRow.setOrientation(LinearLayout.HORIZONTAL);
+        dateRow.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.EditText etDate = new android.widget.EditText(this);
+        etDate.setHint("Date (yyyy-MM-dd or yyyyMMdd)");
+        etDate.setSingleLine(true);
+        etDate.setTextSize(13.5f);
+        dateRow.addView(etDate, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        android.widget.Button btnToday = new android.widget.Button(this);
+        btnToday.setText("Today");
+        btnToday.setAllCaps(false);
+        btnToday.setTextSize(12);
+        btnToday.setOnClickListener(v -> {
+            String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+            etDate.setText(today);
+            etDate.setSelection(today.length());
+        });
+        dateRow.addView(btnToday);
+
+        android.widget.Button btnClear = new android.widget.Button(this);
+        btnClear.setText("Clear");
+        btnClear.setAllCaps(false);
+        btnClear.setTextSize(12);
+        btnClear.setOnClickListener(v -> {
+            etQuery.setText("");
+            etDate.setText("");
+        });
+        dateRow.addView(btnClear);
+        root.addView(dateRow);
+
+        TextView countTxt = new TextView(this);
+        countTxt.setTextSize(12);
+        countTxt.setTextColor(DIM);
+        countTxt.setPadding(dp(2), dp(6), 0, dp(6));
+        root.addView(countTxt);
+
+        ScrollView sc = new ScrollView(this);
+        LinearLayout listContainer = new LinearLayout(this);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(listContainer);
+        root.addView(sc, new LinearLayout.LayoutParams(-1, dp(320)));
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        Runnable render = () -> {
+            listContainer.removeAllViews();
+            String q = etQuery.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            String dFilter = etDate.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            String dCompact = dFilter.replace("-", "");
+            int shown = 0;
+            for (ArchEntry e : all) {
+                if (!q.isEmpty() && !e.searchBlob.contains(q)) {
+                    continue;
+                }
+                if (!dFilter.isEmpty()) {
+                    String dk = e.dateKey.toLowerCase(java.util.Locale.ROOT);
+                    String dkCompact = dk.replace("-", "");
+                    if (!dk.contains(dFilter) && !dkCompact.contains(dCompact) && !e.searchBlob.contains(dFilter) && !e.searchBlob.contains(dCompact)) {
+                        continue;
+                    }
+                }
+                shown++;
+                row(listContainer, e.title, e.sub, e.sizeLabel, v -> {
+                    if (dlgRef[0] != null) {
+                        dlgRef[0].dismiss();
+                    }
+                    open(e.openTarget);
+                });
+            }
+            countTxt.setText("Showing " + shown + " of " + all.size() + " archived item(s)");
+            if (shown == 0) {
+                TextView empty = text(listContainer, "No archived logs match your filter.", 13.5f, DIM);
+                empty.setPadding(dp(8), dp(14), dp(8), dp(14));
+            }
+        };
+
+        android.text.TextWatcher tw = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) { render.run(); }
+        };
+        etQuery.addTextChangedListener(tw);
+        etDate.addTextChangedListener(tw);
+        render.run();
+
+        dlgRef[0] = new AlertDialog.Builder(this)
+                .setTitle("Log Archive")
+                .setView(root)
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
     private void repairLogsNow() {
-        Toast.makeText(this, "Scanning & repairing logs…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Running log health check & repair…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             int fixed = AppLog.repairDamagedLogs(this);
             runOnUiThread(() -> {
                 if (!isDestroyed()) {
                     Toast.makeText(this,
-                            fixed > 0 ? "Repaired/reset " + fixed + " F2FS-damaged log(s)"
-                                    : "All logs are healthy (no NUL corruption found)",
+                            fixed > 0 ? "Repaired/cleaned " + fixed + " damaged or placeholder log(s)"
+                                    : "Health check passed: all logs and archives are healthy",
                             Toast.LENGTH_LONG).show();
                     showList();
                 }

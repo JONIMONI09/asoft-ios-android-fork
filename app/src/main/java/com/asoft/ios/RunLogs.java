@@ -164,13 +164,32 @@ final class RunLogs {
         String recovered = clean.toString().trim();
         if (recovered.isEmpty()) {
             return "[Damaged log: " + size(Math.max(fileBytes, raw.length()))
-                    + " of zero-filled (NUL) bytes — F2FS rolled back unwritten blocks during a hard reboot.\n"
-                    + "Keep 'Safety: Keep & auto-archive crash/reboot logs' (and 'Crash-safe O_SYNC logging' during crash tests) "
-                    + "ON in Settings > iOS 26 GPU compatibility (#92) so future logs survive reboots.]";
+                    + " of zero-filled (NUL) bytes -- F2FS rolled back unwritten blocks during a hard reboot.\n"
+                    + "Keep 'Keep & auto-archive crash logs' (and 'Crash-safe O_SYNC logging' during crash tests) "
+                    + "ON in Settings > Logs / GPU compatibility (#92) so future logs survive reboots.]";
         }
         return "[Recovered log: stripped " + size(nulCount)
-                + " of zero-filled (NUL) F2FS blocks from a hard reboot — showing surviving readable text below]\n\n"
+                + " of zero-filled (NUL) F2FS blocks from a hard reboot -- showing surviving readable text below]\n\n"
                 + recovered;
+    }
+
+    /** True when @f contains only a dead '[Damaged log: ...]' placeholder notice with no real log lines. */
+    static boolean isDamagedPlaceholder(File f) {
+        if (f == null || !f.isFile()) {
+            return false;
+        }
+        long len = f.length();
+        if (len <= 0 || len > 4096) {
+            return false;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+            byte[] buf = new byte[(int) len];
+            raf.readFully(buf);
+            String txt = new String(buf, StandardCharsets.UTF_8).trim();
+            return txt.startsWith("[Damaged log:") && txt.endsWith("]");
+        } catch (IOException ignored) {
+            return false;
+        }
     }
 
     /** Fast check: returns true if the start or end (up to 64 KB each) of @f contains 0x00 NUL bytes. */
@@ -205,37 +224,41 @@ final class RunLogs {
     }
 
     /**
-     * Self-heals a single F2FS NUL-damaged log file:
+     * Self-heals a single F2FS NUL-damaged or dead-placeholder log file:
      * - If readable text survived, rewrites the file cleanly with ONLY the surviving text (0 NUL bytes) + fsync.
-     * - If 100% NUL-filled (no readable text), replaces it with a fresh empty file + fsync so new logs write cleanly.
+     * - If 100% NUL-filled or a dead '[Damaged log: ...]' placeholder, replaces it with a fresh empty file + fsync.
      * Returns true if the file was damaged and repaired/reset.
      */
     static boolean repairFileIfDamaged(File f) {
-        if (!hasNulBytes(f)) {
+        boolean placeholder = isDamagedPlaceholder(f);
+        if (!placeholder && !hasNulBytes(f)) {
             return false;
         }
         try {
-            long len = f.length();
-            int maxRead = (int) Math.min(len, 512_000L);
-            byte[] rawBytes = new byte[maxRead];
-            try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
-                raf.seek(Math.max(0L, len - maxRead));
-                raf.readFully(rawBytes);
-            }
-            StringBuilder clean = new StringBuilder();
-            for (byte b : rawBytes) {
-                int ch = b & 0xff;
-                if (ch == 0) {
-                    continue;
+            String recovered = "";
+            if (!placeholder) {
+                long len = f.length();
+                int maxRead = (int) Math.min(len, 512_000L);
+                byte[] rawBytes = new byte[maxRead];
+                try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                    raf.seek(Math.max(0L, len - maxRead));
+                    raf.readFully(rawBytes);
                 }
-                if (ch == '\n' || ch == '\r' || ch == '\t' || ch >= 0x20) {
-                    clean.append((char) ch);
+                StringBuilder clean = new StringBuilder();
+                for (byte b : rawBytes) {
+                    int ch = b & 0xff;
+                    if (ch == 0) {
+                        continue;
+                    }
+                    if (ch == '\n' || ch == '\r' || ch == '\t' || ch >= 0x20) {
+                        clean.append((char) ch);
+                    }
                 }
+                recovered = clean.toString().trim();
             }
-            String recovered = clean.toString().trim();
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false)) {
                 if (!recovered.isEmpty()) {
-                    fos.write((recovered + "\n").getBytes(StandardCharsets.ISO_8859_1));
+                    fos.write((recovered + "\n").getBytes(StandardCharsets.UTF_8));
                 }
                 fos.flush();
                 fos.getFD().sync();

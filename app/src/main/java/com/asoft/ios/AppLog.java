@@ -107,8 +107,8 @@ final class AppLog {
     }
 
     /**
-     * Scans all active repairable log files from LogCatalog and repairs/resets any F2FS NUL-damaged files
-     * so new sessions and Live Terminal always read clean, fresh logs after a phone reboot.
+     * Scans active LogCatalog files, previous-run logs, and reboot-* archives for F2FS NUL corruption
+     * or dead '[Damaged log: ...]' placeholders, repairing surviving text or removing dead files.
      */
     static int repairDamagedLogs(Context c) {
         if (c == null) {
@@ -120,10 +120,115 @@ final class AppLog {
                 fixed++;
             }
         }
-        if (fixed > 0) {
-            note(c, "logs: repaired/reset " + fixed + " F2FS NUL-damaged log file(s) for fresh logging");
+        File logRoot = dir(c);
+        File[] top = logRoot.listFiles();
+        if (top != null) {
+            for (File f : top) {
+                if (f.isFile() && f.getName().startsWith("last-")) {
+                    if (RunLogs.isDamagedPlaceholder(f)) {
+                        if (f.delete()) {
+                            fixed++;
+                        }
+                    } else if (RunLogs.repairFileIfDamaged(f)) {
+                        if (f.length() == 0) {
+                            f.delete();
+                        }
+                        fixed++;
+                    }
+                } else if (f.isDirectory() && f.getName().startsWith(REBOOT_DIR_PREFIX)) {
+                    File[] children = f.listFiles();
+                    int remaining = 0;
+                    if (children != null) {
+                        for (File ch : children) {
+                            if (!ch.isFile()) {
+                                continue;
+                            }
+                            if (RunLogs.isDamagedPlaceholder(ch)) {
+                                if (ch.delete()) {
+                                    fixed++;
+                                }
+                            } else if (RunLogs.repairFileIfDamaged(ch)) {
+                                fixed++;
+                                if (ch.length() == 0) {
+                                    ch.delete();
+                                } else {
+                                    remaining++;
+                                }
+                            } else if (ch.length() > 0) {
+                                remaining++;
+                            } else {
+                                ch.delete();
+                            }
+                        }
+                    }
+                    if (remaining == 0) {
+                        f.delete();
+                    }
+                }
+            }
+        }
+        if (fixed > 0 && !CompatConfig.liveDisableAllLogging) {
+            note(c, "logs: repaired/cleaned " + fixed + " F2FS-damaged log file(s)");
         }
         return fixed;
+    }
+
+    /**
+     * Deletes every log file, crash record, previous-run log, reboot archive, and setup log slice
+     * in the app so the user can start from a completely clean slate.
+     */
+    static int deleteAllLogs(Context c) {
+        if (c == null) {
+            return 0;
+        }
+        int removed = 0;
+        for (LogCatalog.Spec s : LogCatalog.specs()) {
+            File f = LogCatalog.resolveFile(c, s);
+            if (f != null && f.isFile() && f.delete()) {
+                removed++;
+            }
+            File fb = LogCatalog.resolveFallback(c, s);
+            if (fb != null && fb.isFile() && fb.delete()) {
+                removed++;
+            }
+        }
+        File run = Guest.runDir(c);
+        File watch = new File(run, REBOOT_WATCH_FILE);
+        if (watch.isFile() && watch.delete()) {
+            removed++;
+        }
+        File logRoot = dir(c);
+        File[] extFiles = logRoot.listFiles();
+        if (extFiles != null) {
+            for (File f : extFiles) {
+                if (f.isDirectory()) {
+                    File[] children = f.listFiles();
+                    if (children != null) {
+                        for (File ch : children) {
+                            if (ch.delete()) {
+                                removed++;
+                            }
+                        }
+                    }
+                    f.delete();
+                } else if (f.delete()) {
+                    removed++;
+                }
+            }
+        }
+        File setupLogs = new File(PhoneSetup26.work(c), "phone/logs");
+        File[] kept = setupLogs.listFiles();
+        if (kept != null) {
+            for (File f : kept) {
+                if (f.isFile() && f.delete()) {
+                    removed++;
+                }
+            }
+        }
+        int recs = CrashReport.files(c).size();
+        CrashReport.deleteAll(c);
+        removed += recs;
+        return removed;
     }
 
     /**
@@ -180,7 +285,7 @@ final class AppLog {
      * never overwrite them.
      */
     static void archiveRebootLogsIfDirty(Context c) {
-        if (c == null) {
+        if (c == null || CompatConfig.liveDisableAllLogging) {
             return;
         }
         File run = Guest.runDir(c);
@@ -209,9 +314,12 @@ final class AppLog {
             }
             try {
                 String tail = RunLogs.tail(src, 1_024_000, StandardCharsets.ISO_8859_1);
+                if (tail.startsWith("[Damaged log:")) {
+                    continue; // do not archive dead zero-content F2FS placeholders
+                }
                 File out = new File(dest, name);
                 try (FileOutputStream fos = new FileOutputStream(out, false)) {
-                    fos.write(tail.getBytes(StandardCharsets.ISO_8859_1));
+                    fos.write(tail.getBytes(StandardCharsets.UTF_8));
                     fos.flush();
                     fos.getFD().sync();
                 }
@@ -220,11 +328,17 @@ final class AppLog {
                 // continue archiving the remaining files
             }
         }
-        fsyncDir(dest);
+        if (copied == 0) {
+            dest.delete();
+        } else {
+            fsyncDir(dest);
+        }
         watch.delete();
         fsyncDir(run);
         pruneOldRebootArchives(logRoot);
-        note(c, "reboot-archive: preserved " + copied + " log file(s) in " + dest.getName());
+        if (copied > 0) {
+            note(c, "reboot-archive: preserved " + copied + " log file(s) in " + dest.getName());
+        }
     }
 
     private static void pruneOldRebootArchives(File logRoot) {

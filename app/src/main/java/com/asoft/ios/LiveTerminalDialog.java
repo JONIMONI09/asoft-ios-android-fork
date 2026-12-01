@@ -38,33 +38,34 @@ import java.util.concurrent.Executors;
  */
 final class LiveTerminalDialog {
     private static final int MAX_TAIL_BYTES = 48 * 1024;
-    private static final long POLL_MS = 1200L;
+    private static final long POLL_MS = 800L;
 
     private static final class Source {
         final String label;
-        final File primary;
-        final File fallback;
+        final File file;
+        final boolean live;
         final String disabledNotice;
 
-        Source(String label, File primary, File fallback, String disabledNotice) {
+        Source(String label, File file, boolean live, String disabledNotice) {
             this.label = label;
-            this.primary = primary;
-            this.fallback = fallback;
+            this.file = file;
+            this.live = live;
             this.disabledNotice = disabledNotice;
-        }
-
-        File resolve() {
-            if (primary != null && primary.isFile() && primary.length() > 0) {
-                return primary;
-            }
-            if (fallback != null && fallback.isFile() && fallback.length() > 0) {
-                return fallback;
-            }
-            return primary != null ? primary : fallback;
         }
     }
 
     private LiveTerminalDialog() {}
+
+    private static String canonicalKey(File f) {
+        if (f == null) {
+            return "";
+        }
+        try {
+            return f.getCanonicalPath();
+        } catch (Exception ignored) {
+            return f.getAbsolutePath();
+        }
+    }
 
     private static List<Source> buildSources(Activity a) {
         File logDir = AppLog.dir(a);
@@ -72,15 +73,30 @@ final class LiveTerminalDialog {
         CompatConfig.Config compat = CompatConfig.load(a);
 
         List<Source> list = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+
+        // 1. Live RUN_DIR sources (strictly bound to live files — never silently fall back to static last-*.txt)
         for (LogCatalog.Spec s : LogCatalog.specs()) {
-            list.add(new Source(
-                    s.title,
-                    LogCatalog.resolveFile(a, s),
-                    LogCatalog.resolveFallback(a, s),
-                    LogCatalog.disabledNotice(s, compat, perf)));
+            if (s.location == LogCatalog.Location.RUN_DIR) {
+                File f = LogCatalog.resolveFile(a, s);
+                String ck = canonicalKey(f);
+                if (!ck.isEmpty() && seen.add(ck)) {
+                    list.add(new Source(s.title, f, s.live, LogCatalog.disabledNotice(s, compat, perf)));
+                }
+            }
         }
 
-        // Include preserved hard-reboot archives (newest first)
+        // 2. Non-empty Previous-run & external LogCatalog entries (deduplicated)
+        for (LogCatalog.Spec s : LogCatalog.specs()) {
+            if (s.location != LogCatalog.Location.RUN_DIR) {
+                File f = LogCatalog.resolveFile(a, s);
+                if (f != null && f.isFile() && f.length() > 0 && seen.add(canonicalKey(f))) {
+                    list.add(new Source(s.title, f, false, null));
+                }
+            }
+        }
+
+        // 3. Preserved hard-reboot archives (newest first, non-empty only)
         File[] reboots = logDir.listFiles(f -> f.isDirectory() && f.getName().startsWith(AppLog.REBOOT_DIR_PREFIX));
         if (reboots != null && reboots.length > 0) {
             java.util.Arrays.sort(reboots, (x, y) -> y.getName().compareTo(x.getName()));
@@ -90,40 +106,61 @@ final class LiveTerminalDialog {
                 if (files == null) continue;
                 java.util.Arrays.sort(files, java.util.Comparator.comparing(File::getName));
                 for (File f : files) {
-                    if (f.isFile() && f.length() > 0) {
-                        list.add(new Source("Reboot " + stamp + ": " + f.getName(), f, null, null));
+                    if (f.isFile() && f.length() > 0 && seen.add(canonicalKey(f))) {
+                        list.add(new Source("Reboot " + stamp + ": " + f.getName(), f, false, null));
                     }
                 }
             }
         }
 
-        // Include any kept setup logs from RunLogs
+        // 4. Kept setup logs (non-empty only)
         File[] kept = new File(PhoneSetup26.work(a), "phone/logs").listFiles();
         if (kept != null) {
             for (File f : kept) {
-                if (f.isFile() && f.length() > 0 && f.getName().endsWith(".txt")) {
-                    list.add(new Source("Setup: " + f.getName(), f, null, null));
+                if (f.isFile() && f.length() > 0 && f.getName().endsWith(".txt") && seen.add(canonicalKey(f))) {
+                    list.add(new Source("Setup: " + f.getName(), f, false, null));
                 }
             }
         }
         return list;
     }
 
+    /** Picks iOS console if non-empty; otherwise picks the first non-empty live stream so data appears immediately. */
+    private static int chooseInitialSource(List<Source> sources) {
+        if (sources.isEmpty()) {
+            return 0;
+        }
+        Source first = sources.get(0);
+        if (first.disabledNotice == null && first.file != null && first.file.isFile() && first.file.length() > 0) {
+            return 0;
+        }
+        for (int i = 1; i < sources.size(); i++) {
+            Source s = sources.get(i);
+            if (s.live && s.disabledNotice == null && s.file != null && s.file.isFile() && s.file.length() > 0) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
     static void show(Activity a) {
         if (a == null || a.isFinishing() || a.isDestroyed()) {
             return;
         }
-        if (CompatConfig.load(a).disableAllLogging) {
+        if (CompatConfig.isAllLoggingDisabled(a)) {
             new AlertDialog.Builder(a)
-                    .setTitle("Live Terminal — Disabled")
-                    .setMessage("All logging is force-disabled in Settings > iOS 26 GPU compatibility (#92).\n\n"
-                            + "No logs (iOS serial, QEMU, App, or KGSL trace) are recorded or loaded while iOS runs.\n\n"
-                            + "Turn OFF \"Force disable ALL logging\" in Settings > iOS 26 GPU compatibility (#92) to re-enable logging and the Live Terminal.")
-                    .setPositiveButton("Close", null)
+                    .setTitle("Live Terminal — Logging is OFF")
+                    .setMessage("Logging is currently turned OFF.\n\n"
+                            + "No live streams (iOS serial, QEMU stderr, App log, or KGSL trace) and no crash records are being recorded.\n\n"
+                            + "Open Manage Logs to turn logging back ON.")
+                    .setPositiveButton("Open Manage Logs", (d, w) ->
+                            a.startActivity(new android.content.Intent(a, LogsActivity.class)))
+                    .setNegativeButton("Close", null)
                     .show();
             return;
         }
         final List<Source> sources = buildSources(a);
+        final int initialSel = chooseInitialSource(sources);
         String[] labels = new String[sources.size()];
         for (int i = 0; i < sources.size(); i++) {
             labels[i] = sources.get(i).label;
@@ -146,6 +183,7 @@ final class LiveTerminalDialog {
         ArrayAdapter<String> adapter = new ArrayAdapter<>(a, android.R.layout.simple_spinner_item, labels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spSource.setAdapter(adapter);
+        spSource.setSelection(initialSel, false);
         topRow.addView(spSource, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         CheckBox cbLive = new CheckBox(a);
@@ -216,43 +254,59 @@ final class LiveTerminalDialog {
             t.setDaemon(true);
             return t;
         });
-        final boolean[] closed = {false};
-        final int[] selIndex = {0};
+        final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicInteger gen = new java.util.concurrent.atomic.AtomicInteger(0);
+        final int[] selIndex = {initialSel};
+        final String[] lastPath = {""};
         final long[] lastLen = {-1L};
         final long[] lastMod = {-1L};
         final String[] lastRaw = {""};
         final String[] lastShown = {""};
-        final int[] gen = {0};
+        final String[] lastDisplayed = {null};
+        final String[] lastMeta = {null};
 
         Runnable refreshAsync = () -> {
-            if (closed[0]) {
+            if (closed.get() || sources.isEmpty()) {
                 return;
             }
-            final int myGen = ++gen[0];
+            if (CompatConfig.liveDisableAllLogging) {
+                tvMeta.setText("Logging is OFF");
+                tvLog.setText("Logging is turned OFF. Open Manage Logs to re-enable live streams.");
+                return;
+            }
+            final int myGen = gen.incrementAndGet();
             final Source src = sources.get(selIndex[0]);
             final String q = etSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
             final String dt = etDate.getText().toString().trim().toLowerCase(Locale.ROOT);
             final int sev = sevMode[0];
             final boolean live = cbLive.isChecked();
             worker.execute(() -> {
-                if (closed[0] || myGen != gen[0]) {
+                if (closed.get() || myGen != gen.get()) {
                     return;
                 }
                 if (src.disabledNotice != null) {
                     String meta = src.label + " · DISABLED";
                     a.runOnUiThread(() -> {
-                        if (closed[0] || a.isFinishing() || a.isDestroyed() || myGen != gen[0]) {
+                        if (closed.get() || a.isFinishing() || a.isDestroyed() || myGen != gen.get()) {
                             return;
                         }
-                        tvMeta.setText(meta);
-                        tvLog.setText(src.disabledNotice);
+                        if (!meta.equals(lastMeta[0])) {
+                            lastMeta[0] = meta;
+                            tvMeta.setText(meta);
+                        }
+                        if (!src.disabledNotice.equals(lastDisplayed[0])) {
+                            lastDisplayed[0] = src.disabledNotice;
+                            tvLog.setText(src.disabledNotice);
+                        }
                     });
                     return;
                 }
-                File f = src.resolve();
+                File f = src.file;
+                String path = canonicalKey(f);
                 long len = (f != null && f.isFile()) ? f.length() : 0L;
                 long mod = (f != null && f.isFile()) ? f.lastModified() : 0L;
-                if (len != lastLen[0] || mod != lastMod[0]) {
+                if (!path.equals(lastPath[0]) || len != lastLen[0] || mod != lastMod[0]) {
+                    lastPath[0] = path;
                     lastLen[0] = len;
                     lastMod[0] = mod;
                     lastRaw[0] = len > 0 ? readTail(f, MAX_TAIL_BYTES) : "";
@@ -261,23 +315,37 @@ final class LiveTerminalDialog {
                 int totalLines = countLines(raw);
                 String filtered = filterLines(raw, q, dt, sev);
                 int shownLines = countLines(filtered);
-                String displayText = filtered.isEmpty()
-                        ? (raw.isEmpty() ? "(log file is empty or not created yet)" : "(no lines match the current filter)")
-                        : filtered;
-                lastShown[0] = filtered;
                 String fname = f != null ? f.getName() : "none";
+                String displayText;
+                if (!filtered.isEmpty()) {
+                    displayText = filtered;
+                } else if (raw.isEmpty()) {
+                    displayText = src.live
+                            ? "Waiting for live output from " + fname + "…\n"
+                                    + "(iOS serial can stay quiet right after resuming a save — switch the dropdown above to QEMU stderr or App log for live engine output.)"
+                            : "(" + fname + " is empty)";
+                } else {
+                    displayText = "(no lines match the current filter)";
+                }
+                lastShown[0] = filtered;
                 String meta = String.format(Locale.ROOT,
-                        "%s (%.1f KB) · showing %d / %d lines%s",
+                        "%s (%.1f KB) · %d / %d lines%s",
                         fname, len / 1024.0, shownLines, totalLines,
                         live ? " · LIVE" : " · PAUSED");
                 a.runOnUiThread(() -> {
-                    if (closed[0] || a.isFinishing() || a.isDestroyed() || myGen != gen[0]) {
+                    if (closed.get() || a.isFinishing() || a.isDestroyed() || myGen != gen.get()) {
                         return;
                     }
-                    tvMeta.setText(meta);
-                    tvLog.setText(displayText);
-                    if (live) {
-                        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                    if (!meta.equals(lastMeta[0])) {
+                        lastMeta[0] = meta;
+                        tvMeta.setText(meta);
+                    }
+                    if (!displayText.equals(lastDisplayed[0])) {
+                        lastDisplayed[0] = displayText;
+                        tvLog.setText(displayText);
+                        if (live) {
+                            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                        }
                     }
                 });
             });
@@ -332,7 +400,7 @@ final class LiveTerminalDialog {
 
         final Runnable[] pollTask = new Runnable[1];
         pollTask[0] = () -> {
-            if (closed[0] || a.isFinishing() || a.isDestroyed()) {
+            if (closed.get() || a.isFinishing() || a.isDestroyed()) {
                 return;
             }
             if (cbLive.isChecked()) {
@@ -345,9 +413,11 @@ final class LiveTerminalDialog {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 selIndex[0] = pos;
+                lastPath[0] = "";
                 lastLen[0] = -1L;
                 lastMod[0] = -1L;
                 lastRaw[0] = "";
+                lastDisplayed[0] = null;
                 refreshAsync.run();
             }
 
@@ -375,58 +445,16 @@ final class LiveTerminalDialog {
         AlertDialog dialog = new AlertDialog.Builder(a)
                 .setTitle("iOS Live Terminal")
                 .setView(root)
-                .setPositiveButton("Export HTML", null)
-                .setNeutralButton("Repair / Fresh", null)
+                .setNeutralButton("Manage Logs", (d2, w2) ->
+                        a.startActivity(new android.content.Intent(a, LogsActivity.class)))
                 .setNegativeButton("Close", null)
                 .create();
         dialog.setOnDismissListener(d2 -> {
-            closed[0] = true;
+            closed.set(true);
             handler.removeCallbacks(pollTask[0]);
             worker.shutdownNow();
         });
         dialog.show();
-        Button exportBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (exportBtn != null) {
-            exportBtn.setOnClickListener(v -> {
-                android.widget.Toast.makeText(a, "Exporting Diagnostic Dossier…", android.widget.Toast.LENGTH_SHORT).show();
-                worker.execute(() -> {
-                    try {
-                        LogHtmlExporter.ExportResult res = LogHtmlExporter.exportToDownloads(a);
-                        a.runOnUiThread(() -> {
-                            if (!a.isFinishing() && !a.isDestroyed()) {
-                                android.widget.Toast.makeText(a,
-                                        "Saved " + res.logCount + " logs to " + res.displayPath,
-                                        android.widget.Toast.LENGTH_LONG).show();
-                            }
-                        });
-                    } catch (Exception e) {
-                        a.runOnUiThread(() -> {
-                            if (!a.isFinishing() && !a.isDestroyed()) {
-                                android.widget.Toast.makeText(a, "Export failed: " + e.getMessage(),
-                                        android.widget.Toast.LENGTH_LONG).show();
-                            }
-                        });
-                    }
-                });
-            });
-        }
-        Button repairBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        if (repairBtn != null) {
-            repairBtn.setOnClickListener(v -> worker.execute(() -> {
-                int fixed = AppLog.repairDamagedLogs(a);
-                lastLen[0] = -1L;
-                lastMod[0] = -1L;
-                a.runOnUiThread(() -> {
-                    if (!closed[0] && !a.isFinishing() && !a.isDestroyed()) {
-                        android.widget.Toast.makeText(a,
-                                fixed > 0 ? "Repaired " + fixed + " damaged log(s) — reloading…"
-                                        : "All logs healthy — refreshed",
-                                android.widget.Toast.LENGTH_SHORT).show();
-                        refreshAsync.run();
-                    }
-                });
-            }));
-        }
         refreshAsync.run();
         handler.postDelayed(pollTask[0], POLL_MS);
     }

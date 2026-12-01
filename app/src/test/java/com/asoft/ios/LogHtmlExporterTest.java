@@ -95,4 +95,24 @@ public class LogHtmlExporterTest {
             partial.delete();
         }
     }
+
+    @Test
+    public void repairFileIfDamagedCleansDamagedPlaceholderAndAvoidsMojibake() throws Exception {
+        String damagedMsg = RunLogs.sanitizeAndRecover(new String(new byte[4096]), 42_000L);
+        assertFalse("Damaged notice must not contain non-ASCII em-dash", damagedMsg.contains("\u2014"));
+        assertTrue(damagedMsg.startsWith("[Damaged log:"));
+
+        java.io.File ph = java.io.File.createTempFile("asoft-placeholder-", ".txt");
+        try {
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(ph)) {
+                fos.write(damagedMsg.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            assertTrue(RunLogs.isDamagedPlaceholder(ph));
+            assertTrue(RunLogs.repairFileIfDamaged(ph));
+            assertEquals(0L, ph.length());
+            assertFalse(RunLogs.isDamagedPlaceholder(ph));
+        } finally {
+            ph.delete();
+        }
+    }
 }

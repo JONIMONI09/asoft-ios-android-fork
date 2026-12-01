@@ -244,7 +244,9 @@ final class AppExit {
             } catch (Throwable ignored) {
             }
             try {
-                crashed(a, t, e);
+                if (!CompatConfig.liveDisableAllLogging) {
+                    crashed(a, t, e);
+                }
             } catch (Throwable ignored) {
                 // Android's handler below must run whatever happens here
             }
@@ -258,6 +260,9 @@ final class AppExit {
         File f = marker(a);
         Properties old = f.isFile() ? load(f) : null;
         f.delete();
+        if (CompatConfig.liveDisableAllLogging) {
+            return;
+        }
         if (old != null && String.valueOf(android.os.Process.myPid()).equals(old.getProperty("pid"))) {
             old = null;
         }
@@ -279,6 +284,14 @@ final class AppExit {
     // -- a Java crash
 
     private static volatile boolean crashing;
+
+    /** Package-private entry point so CrashHandler writes the exact upstream CrashReport record before overlay/exit. */
+    static void recordUncaughtCrash(Context c, Thread t, Throwable e) {
+        if (c == null || CompatConfig.liveDisableAllLogging) {
+            return;
+        }
+        crashed(c, t, e);
+    }
 
     /** The uncaught exception @e on @t: its record, before the process goes. Quick: no QEMU logs read here. */
     private static void crashed(Context c, Thread t, Throwable e) {
