@@ -475,12 +475,28 @@ final class AppExit {
     static String diagnoseRebootCause(String config, String stderrFatal, String archiveName, int copiedFiles) {
         StringBuilder sb = new StringBuilder();
         String cfg = config == null ? "" : config;
-        if (cfg.contains("vanilla fallback")) {
+        boolean hasActiveGuard = cfg.contains("multiVmaBounce=on")
+                || cfg.contains("kgslCacheSync=on")
+                || cfg.contains("featureGuard=on")
+                || cfg.contains("submitThrottle=on")
+                || cfg.contains("bounce=1")
+                || cfg.contains("sync=1")
+                || cfg.contains("guard=1")
+                || cfg.contains("throttle=1");
+        String guardSummary = extractGuardSummary(cfg);
+        if (cfg.contains("vanilla fallback") && !hasActiveGuard) {
             sb.append("Likely GPU/KGSL kernel freeze or SoC watchdog reboot while running Stock 0.1.7 (all #92 protections disabled)");
         } else if (cfg.contains("devUnlock=on")) {
-            sb.append("Likely GPU/KGSL kernel freeze or SoC watchdog reboot in Developer Mode (#92 guards unlocked)");
+            sb.append("Likely GPU/KGSL kernel freeze or SoC watchdog reboot in Developer Mode (#92 guards unlocked");
+            if (!guardSummary.isEmpty()) {
+                sb.append(": ").append(guardSummary);
+            }
+            sb.append(")");
         } else if (cfg.contains("gpu compat #92")) {
             sb.append("Likely GPU/KGSL kernel freeze or SoC watchdog reboot during iOS 26 compatibility mode");
+            if (!guardSummary.isEmpty()) {
+                sb.append(" (").append(guardSummary).append(")");
+            }
         } else {
             sb.append("Sudden device restart (kernel panic, GPU/SoC watchdog freeze, or power loss)");
         }
@@ -491,6 +507,19 @@ final class AppExit {
             sb.append(". Surviving logs archived in ").append(archiveName).append(" (").append(copiedFiles).append(" file(s))");
         }
         return sb.toString();
+    }
+
+    private static String extractGuardSummary(String cfg) {
+        int start = cfg.indexOf("guards=");
+        if (start < 0) {
+            return "";
+        }
+        int close = cfg.indexOf(')', start);
+        if (close > start) {
+            return cfg.substring(start, close + 1);
+        }
+        int comma = cfg.indexOf(',', start);
+        return comma > start ? cfg.substring(start, comma).trim() : cfg.substring(start).trim();
     }
 
     private static File pickLog(AppLog.RebootArchive archive, File runDir, String name) {

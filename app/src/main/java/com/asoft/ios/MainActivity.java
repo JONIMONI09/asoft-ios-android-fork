@@ -3997,6 +3997,19 @@ public class MainActivity extends Activity {
                         (btn, isChecked) -> {
                             checked[idx] = isChecked;
                             if (isChecked) {
+                                if (idx == 0) {
+                                    for (int g : new int[] {3, 4, 5, 6, 8}) {
+                                        checked[g] = false;
+                                        if (rows[g] != null && rows[g].toggle != null && rows[g].toggle.isChecked()) {
+                                            rows[g].toggle.setChecked(false);
+                                        }
+                                    }
+                                } else if (idx == 3 || idx == 4 || idx == 5 || idx == 6 || idx == 8) {
+                                    checked[0] = false;
+                                    if (rows[0] != null && rows[0].toggle != null && rows[0].toggle.isChecked()) {
+                                        rows[0].toggle.setChecked(false);
+                                    }
+                                }
                                 showCompat26OptionInfo(btn, titles[idx], idx, checked);
                             }
                         },

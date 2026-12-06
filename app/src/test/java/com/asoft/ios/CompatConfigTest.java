@@ -317,4 +317,83 @@ public class CompatConfigTest {
         assertTrue(safe.submitThrottle);
         assertTrue(safe.keepCrashLogs);
     }
+
+    @Test
+    public void describeAndSummaryAccuratelyReportAllGuardCombinations() {
+        // 1. All 4 guards ON
+        CompatConfig.Config allFour = CompatConfig.Config.recommendedForKnownKgslBug();
+        Map<String, String> envAllFour = CompatConfig.envAdditions(
+                true, false, allFour, NATIVE_DIR, LINKS_DIR, RUN_DIR, NO_OVERRIDES);
+        String dAllFour = CompatConfig.describe(allFour, true, envAllFour);
+        assertFalse(dAllFour.contains("vanilla fallback"));
+        assertTrue(dAllFour.contains("guards=4/4 (bounce=1 sync=1 guard=1 throttle=1)"));
+        assertTrue(dAllFour.contains("multiVmaBounce=on"));
+        assertTrue(dAllFour.contains("kgslCacheSync=on"));
+        assertTrue(dAllFour.contains("featureGuard=on"));
+        assertTrue(dAllFour.contains("submitThrottle=on"));
+        assertTrue(CompatConfig.summary(allFour).contains("4/4 guards"));
+
+        // 2. All 4 guards OFF + Vanilla Fallback (true 0/4 with zero shims)
+        CompatConfig.Config stock = CompatConfig.Config.issue92Stock017();
+        Map<String, String> envStock = CompatConfig.envAdditions(
+                true, false, stock, NATIVE_DIR, LINKS_DIR, RUN_DIR, NO_OVERRIDES);
+        String dStock = CompatConfig.describe(stock, false, envStock);
+        assertTrue(dStock.contains("vanilla fallback (all shims/overrides disabled)"));
+        assertTrue(dStock.contains("guards=0/4 (bounce=0 sync=0 guard=0 throttle=0)"));
+        assertTrue(dStock.contains("devUnlock=on"));
+
+        // 3. All 4 guards OFF + KGSL trace/O_SYNC ON (Run 1 — shims active, NOT vanilla fallback)
+        CompatConfig.Config run1 = CompatConfig.Config.issue92TestRun1AllOff();
+        Map<String, String> envRun1 = CompatConfig.envAdditions(
+                true, false, run1, NATIVE_DIR, LINKS_DIR, RUN_DIR, NO_OVERRIDES);
+        String dRun1 = CompatConfig.describe(run1, true, envRun1);
+        assertFalse(dRun1.contains("vanilla fallback"));
+        assertTrue(dRun1.contains("guards=0/4 (bounce=0 sync=0 guard=0 throttle=0)"));
+        assertTrue(dRun1.contains("kgslTrace=on"));
+        assertTrue(dRun1.contains("syncLog=on"));
+
+        // 4. guard=0 with bounce/sync/throttle ON (3/4 partial)
+        CompatConfig.Config guardOffThreeOn = CompatConfig.Config.recommendedForKnownKgslBug();
+        guardOffThreeOn.devUnlockGuards = true;
+        guardOffThreeOn.featureGuard = false;
+        guardOffThreeOn.kgslTrace = true;
+        guardOffThreeOn.syncLogging = true;
+        Map<String, String> envGuardOff = CompatConfig.envAdditions(
+                true, false, guardOffThreeOn, NATIVE_DIR, LINKS_DIR, RUN_DIR, NO_OVERRIDES);
+        String dGuardOff = CompatConfig.describe(guardOffThreeOn, true, envGuardOff);
+        assertFalse(dGuardOff.contains("vanilla fallback"));
+        assertTrue(dGuardOff.contains("guards=3/4 (bounce=1 sync=1 guard=0 throttle=1)"));
+        assertTrue(dGuardOff.contains("multiVmaBounce=on"));
+        assertTrue(dGuardOff.contains("kgslCacheSync=on"));
+        assertTrue(dGuardOff.contains("featureGuard=off"));
+        assertTrue(dGuardOff.contains("submitThrottle=on"));
+        assertTrue(CompatConfig.summary(guardOffThreeOn).contains("guards=3/4 (bounce=1 sync=1 guard=0 throttle=1)"));
+
+        // 5. guard=1 with other 3 OFF (1/4 partial — Run 2 isolation test)
+        CompatConfig.Config guardOnly = CompatConfig.Config.issue92TestRun2FeatureGuardOnly();
+        Map<String, String> envGuardOnly = CompatConfig.envAdditions(
+                true, false, guardOnly, NATIVE_DIR, LINKS_DIR, RUN_DIR, NO_OVERRIDES);
+        String dGuardOnly = CompatConfig.describe(guardOnly, true, envGuardOnly);
+        assertFalse(dGuardOnly.contains("vanilla fallback"));
+        assertTrue(dGuardOnly.contains("guards=1/4 (bounce=0 sync=0 guard=1 throttle=0)"));
+        assertTrue(dGuardOnly.contains("multiVmaBounce=off"));
+        assertTrue(dGuardOnly.contains("kgslCacheSync=off"));
+        assertTrue(dGuardOnly.contains("featureGuard=on"));
+        assertTrue(dGuardOnly.contains("submitThrottle=off"));
+        assertTrue(CompatConfig.summary(guardOnly).contains("guards=1/4 (bounce=0 sync=0 guard=1 throttle=0)"));
+
+        // 6. vanillaFallback=true overridden by env (e.g. ios26.txt) MUST NOT claim vanilla fallback
+        CompatConfig.Config overriddenVanilla = CompatConfig.Config.issue92Stock017();
+        Map<String, String> overriddenEnv = new HashMap<>();
+        overriddenEnv.put("ASOFT_SHIM_MULTI_VMA_BOUNCE", "1");
+        overriddenEnv.put("ASOFT_SHIM_CACHE_SYNC", "1");
+        overriddenEnv.put("ASOFT_SHIM_FEATURE_GUARD", "0");
+        overriddenEnv.put("ASOFT_SHIM_SUBMIT_THROTTLE", "1");
+        overriddenEnv.put("ASOFT_REAL_TURNIP_PATH", "/app/files/lib/libvulkan_freedreno.so");
+        String dOverridden = CompatConfig.describe(overriddenVanilla, true, overriddenEnv);
+        assertFalse(dOverridden.contains("vanilla fallback"));
+        assertTrue(dOverridden.contains("guards=3/4 (bounce=1 sync=1 guard=0 throttle=1)"));
+        assertTrue(dOverridden.contains("featureGuard=off"));
+        assertTrue(dOverridden.contains("multiVmaBounce=on"));
+    }
 }

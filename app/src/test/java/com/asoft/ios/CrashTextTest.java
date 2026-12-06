@@ -383,6 +383,20 @@ public class CrashTextTest {
                 .contains("Stock 0.1.7"));
         assertTrue(AppExit.diagnoseRebootCause("gpu compat #92: devUnlock=on", "VK_ERROR_DEVICE_LOST", "reboot-20261201-120000", 2)
                 .contains("VK_ERROR_DEVICE_LOST"));
+        String partial3 = AppExit.diagnoseRebootCause(
+                "gpu compat #92: guards=3/4 (bounce=1 sync=1 guard=0 throttle=1), multiVmaBounce=on, kgslCacheSync=on, featureGuard=off, submitThrottle=on, devUnlock=on",
+                null, "reboot-20261201-120001", 4);
+        assertFalse(partial3.contains("Stock 0.1.7"));
+        assertTrue(partial3.contains("guards=3/4 (bounce=1 sync=1 guard=0 throttle=1)"));
+        String partial1 = AppExit.diagnoseRebootCause(
+                "gpu compat #92: guards=1/4 (bounce=0 sync=0 guard=1 throttle=0), multiVmaBounce=off, kgslCacheSync=off, featureGuard=on, submitThrottle=off, devUnlock=on",
+                null, "reboot-20261201-120002", 4);
+        assertFalse(partial1.contains("Stock 0.1.7"));
+        assertTrue(partial1.contains("guards=1/4 (bounce=0 sync=0 guard=1 throttle=0)"));
+        String mixedGuard = AppExit.diagnoseRebootCause(
+                "gpu compat #92: vanilla fallback, multiVmaBounce=on, devUnlock=on",
+                null, "reboot-20261201-120003", 2);
+        assertFalse(mixedGuard.contains("Stock 0.1.7"));
         assertEquals("reason (99)", CrashText.exitName(99));
     }
 
