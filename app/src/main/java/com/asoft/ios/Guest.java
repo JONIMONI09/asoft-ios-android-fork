@@ -2581,13 +2581,20 @@ final class Guest {
                 links,
                 run,
                 ov));
+        String tracePath = env.get("ASOFT_KGSL_TRACE_FILE");
+        boolean traceActive = tracePath != null && !tracePath.isEmpty();
+        if (!traceActive || disableAllLogs) {
+            new File(run, CompatConfig.TRACE_FILE).delete();
+            new File(run, CompatConfig.TRACE_FILE + ".prev").delete();
+        }
+        String compatDesc = CompatConfig.describe(compatCfg, icdShimmed, env);
         if (compat26) {
             AppLog.note(c, "gpu: compatibility mode (no sparse binds from host memory)");
             if (sys) {
                 AppLog.note(c, ImportMode.describe(env, importMarkerAtStart));
             }
             if (ios26Compat) {
-                AppLog.note(c, CompatConfig.describe(compatCfg, icdShimmed));
+                AppLog.note(c, compatDesc);
                 if (!compatCfg.devUnlockGuards && !ov.isEmpty()) {
                     for (String k : new String[] {
                             "env.ASOFT_SHIM_MULTI_VMA_BOUNCE", "env.ASOFT_SHIM_CACHE_SYNC",
@@ -2619,7 +2626,7 @@ final class Guest {
             new File(run, "console.sock").delete();
         }
         if (compatCfg.keepCrashLogs && !disableAllLogs) {
-            AppLog.armRebootWatch(c, CompatConfig.describe(compatCfg, icdShimmed));
+            AppLog.armRebootWatch(c, compatDesc, traceActive);
         }
         endingByApp = -1;
         noticedPid = -1;

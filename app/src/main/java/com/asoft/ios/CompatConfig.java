@@ -453,7 +453,11 @@ final class CompatConfig {
         if (cfg.kgslTrace && cfg.syncLogging && on == 2) {
             return "KGSL trace + sync logs" + devTag;
         }
-        return on + " active" + (cfg.disableAllLogging ? " (all logs off)" : "") + devTag;
+        int guardsOn = countGuards(cfg.multiVmaBounce, cfg.kgslCacheSync, cfg.featureGuard, cfg.submitThrottle);
+        String guardDetail = (guardsOn > 0 && guardsOn < 4)
+                ? " — " + formatGuards(cfg.multiVmaBounce, cfg.kgslCacheSync, cfg.featureGuard, cfg.submitThrottle)
+                : (guardsOn == 4 ? " (4/4 guards)" : "");
+        return on + " active" + guardDetail + (cfg.disableAllLogging ? " (all logs off)" : "") + devTag;
     }
 
     static int countActive(Config cfg) {
@@ -476,27 +480,105 @@ final class CompatConfig {
         return n;
     }
 
-    /** Human-readable log line recorded in app.txt before each iOS 26 compat launch. */
+    static int countGuards(boolean bounce, boolean cacheSync, boolean featureGuard, boolean submitThrottle) {
+        return (bounce ? 1 : 0) + (cacheSync ? 1 : 0) + (featureGuard ? 1 : 0) + (submitThrottle ? 1 : 0);
+    }
+
+    static String formatGuards(boolean bounce, boolean cacheSync, boolean featureGuard, boolean submitThrottle) {
+        int n = countGuards(bounce, cacheSync, featureGuard, submitThrottle);
+        return "guards=" + n + "/4 (bounce=" + (bounce ? "1" : "0")
+                + " sync=" + (cacheSync ? "1" : "0")
+                + " guard=" + (featureGuard ? "1" : "0")
+                + " throttle=" + (submitThrottle ? "1" : "0") + ")";
+    }
+
+    private static boolean isEnvOn(Map<String, String> env, String key) {
+        if (env == null) {
+            return false;
+        }
+        String v = env.get(key);
+        return v != null && !v.isEmpty() && !"0".equals(v)
+                && !"off".equalsIgnoreCase(v) && !"false".equalsIgnoreCase(v);
+    }
+
+    /** Human-readable log line recorded in app.txt and reboot-watch.txt before each iOS 26 compat launch. */
     static String describe(Config cfg, boolean icdShimmed) {
-        if (cfg == null || cfg.vanillaFallback) {
-            return "gpu compat #92: vanilla fallback (all shims/overrides disabled)"
+        return describe(cfg, icdShimmed, null);
+    }
+
+    /**
+     * Human-readable log line reflecting the effective launch environment (including any ios26.txt
+     * overrides). Only reports {@code vanilla fallback (all shims/overrides disabled)} when all 4
+     * Issue #92 guards and every shim/override are actually OFF.
+     */
+    static String describe(Config cfg, boolean icdShimmed, Map<String, String> effectiveEnv) {
+        boolean hasEnv = effectiveEnv != null;
+        boolean cfgVanilla = cfg != null && cfg.vanillaFallback;
+        boolean effIcdShim = hasEnv
+                ? (icdShimmed || isEnvOn(effectiveEnv, "ASOFT_REAL_TURNIP_PATH"))
+                : icdShimmed;
+        boolean effTrace = hasEnv
+                ? isEnvOn(effectiveEnv, "ASOFT_KGSL_TRACE_FILE")
+                : (cfg != null && !cfgVanilla && cfg.kgslTrace);
+        boolean effSyncLog = hasEnv
+                ? isEnvOn(effectiveEnv, "ASOFT_SYNC_LOG")
+                : (cfg != null && !cfgVanilla && cfg.syncLogging);
+        boolean effBounce = hasEnv
+                ? isEnvOn(effectiveEnv, "ASOFT_SHIM_MULTI_VMA_BOUNCE")
+                : (cfg != null && !cfgVanilla && cfg.multiVmaBounce);
+        boolean effAllHostBounce = hasEnv
+                ? isEnvOn(effectiveEnv, "ASOFT_SHIM_ALL_HOST_BOUNCE")
+                : (cfg != null && !cfgVanilla && cfg.allHostBounce);
+        boolean effCacheSync = hasEnv
+                ? isEnvOn(effectiveEnv, "ASOFT_SHIM_CACHE_SYNC")
+                : (cfg != null && !cfgVanilla && cfg.kgslCacheSync);
+        boolean effFeatureGuard = hasEnv
+                ? isEnvOn(effectiveEnv, "ASOFT_SHIM_FEATURE_GUARD")
+                : (cfg != null && !cfgVanilla && cfg.featureGuard);
+        boolean effThrottle = hasEnv
+                ? isEnvOn(effectiveEnv, "ASOFT_SHIM_SUBMIT_THROTTLE")
+                : (cfg != null && !cfgVanilla && cfg.submitThrottle);
+        boolean effLdPreload = hasEnv
+                ? isEnvOn(effectiveEnv, "LD_PRELOAD")
+                : (cfg != null && cfg.needsLdPreload());
+        boolean effLazyOff = hasEnv
+                ? ImportMode.LISTS.equals(effectiveEnv.get(ImportMode.LAZY_MAPPINGS))
+                : (cfg != null && !cfgVanilla && cfg.lazySurfacesOff);
+        boolean effImportThread = hasEnv
+                ? "always".equals(effectiveEnv.get("TU_KGSL_IMPORT_THREAD"))
+                : (cfg != null && !cfgVanilla && cfg.importThreadAlways);
+        String effTuDebug = hasEnv
+                ? (isEnvOn(effectiveEnv, "TU_DEBUG") ? effectiveEnv.get("TU_DEBUG") : "off")
+                : (cfg != null && !cfgVanilla && cfg.tuDebugSafe ? SAFE_TU_DEBUG : "off");
+        boolean effVerbose = hasEnv
+                ? ("debug".equals(effectiveEnv.get("REIMS_VGPU_LOG")) || isEnvOn(effectiveEnv, "METAL2VULKAN_LOG_MEMORY"))
+                : (cfg != null && !cfgVanilla && cfg.verboseEngineLogs);
+
+        int guardsOn = countGuards(effBounce, effCacheSync, effFeatureGuard, effThrottle);
+        boolean anyShimActive = effIcdShim || effLdPreload || effTrace || effSyncLog
+                || effAllHostBounce || guardsOn > 0;
+        String guardSummary = formatGuards(effBounce, effCacheSync, effFeatureGuard, effThrottle);
+
+        if ((cfg == null || cfgVanilla) && !anyShimActive) {
+            return "gpu compat #92: vanilla fallback (all shims/overrides disabled), " + guardSummary
                     + (cfg != null && cfg.devUnlockGuards ? ", devUnlock=on" : "");
         }
-        return "gpu compat #92: icdShim=" + (icdShimmed ? "on" : "off")
-                + ", kgslTrace=" + b(cfg.kgslTrace)
-                + ", syncLog=" + b(cfg.syncLogging)
-                + ", multiVmaBounce=" + b(cfg.multiVmaBounce)
-                + ", allHostBounce=" + b(cfg.allHostBounce)
-                + ", kgslCacheSync=" + b(cfg.kgslCacheSync)
-                + ", featureGuard=" + b(cfg.featureGuard)
-                + ", submitThrottle=" + b(cfg.submitThrottle)
-                + ", lazyViews=" + (cfg.lazySurfacesOff ? "lists" : "default")
-                + ", tuThread=" + (cfg.importThreadAlways ? "always" : "default")
-                + ", tuDebug=" + (cfg.tuDebugSafe ? SAFE_TU_DEBUG : "off")
-                + ", verboseLog=" + b(cfg.verboseEngineLogs)
-                + ", disableAllLogs=" + b(cfg.disableAllLogging)
-                + ", keepLogs=" + b(cfg.keepCrashLogs)
-                + ", devUnlock=" + b(cfg.devUnlockGuards);
+        return "gpu compat #92: " + guardSummary
+                + ", icdShim=" + b(effIcdShim)
+                + ", kgslTrace=" + b(effTrace)
+                + ", syncLog=" + b(effSyncLog)
+                + ", multiVmaBounce=" + b(effBounce)
+                + ", allHostBounce=" + b(effAllHostBounce)
+                + ", kgslCacheSync=" + b(effCacheSync)
+                + ", featureGuard=" + b(effFeatureGuard)
+                + ", submitThrottle=" + b(effThrottle)
+                + ", lazyViews=" + (effLazyOff ? "lists" : "default")
+                + ", tuThread=" + (effImportThread ? "always" : "default")
+                + ", tuDebug=" + effTuDebug
+                + ", verboseLog=" + b(effVerbose)
+                + ", disableAllLogs=" + b(cfg != null && cfg.disableAllLogging)
+                + ", keepLogs=" + b(cfg != null && cfg.keepCrashLogs)
+                + ", devUnlock=" + b(cfg != null && cfg.devUnlockGuards);
     }
 
     private static String b(boolean v) {

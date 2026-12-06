@@ -233,19 +233,27 @@ final class AppLog {
 
     /**
      * Arms the hard-reboot log preservation net before spawning QEMU: repairs any leftover NUL-damaged logs,
-     * pre-creates log files, writes reboot-watch.txt with fsync, and fsyncs files/run/ so F2FS never drops
-     * newly created log dentries on a sudden SoC watchdog reboot.
+     * pre-creates log files, fsyncs app.txt, writes reboot-watch.txt with fsync, and fsyncs files/run/ so
+     * F2FS never drops newly created log dentries or startup config lines on a sudden SoC watchdog reboot.
      */
     static void armRebootWatch(Context c, String configSummary) {
+        boolean traceActive = configSummary != null && configSummary.contains("kgslTrace=on");
+        armRebootWatch(c, configSummary, traceActive);
+    }
+
+    static void armRebootWatch(Context c, String configSummary, boolean traceActive) {
         if (c == null || CompatConfig.liveDisableAllLogging) {
             return;
         }
         repairDamagedLogs(c);
         File run = Guest.runDir(c);
         run.mkdirs();
-        for (String name : new String[] {CompatConfig.TRACE_FILE, "serial.txt", "qemu-stderr.txt", "app.txt"}) {
+        String[] targets = traceActive
+                ? new String[] {CompatConfig.TRACE_FILE, "serial.txt", "qemu-stderr.txt", "app.txt"}
+                : new String[] {"serial.txt", "qemu-stderr.txt", "app.txt"};
+        for (String name : targets) {
             File f = new File(run, name);
-            if (!f.exists()) {
+            if (!f.exists() || "app.txt".equals(name)) {
                 try (FileOutputStream fos = new FileOutputStream(f, true)) {
                     fos.getFD().sync();
                 } catch (IOException ignored) {
